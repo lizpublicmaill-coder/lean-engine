@@ -14,11 +14,14 @@
 //! * [`paint`]  – software RGBA canvas, alpha blending, PNG encoding
 //! * [`engine`] – high level "render this URL / this HTML into a PNG" entry points
 
+pub mod colors;
+pub mod css;
 pub mod dom;
 pub mod engine;
 pub mod layout;
 pub mod net;
 pub mod paint;
+pub mod selector;
 pub mod style;
 pub mod text;
 pub mod viewer;

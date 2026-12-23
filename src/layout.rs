@@ -15,7 +15,7 @@ use url::Url;
 use crate::dom::{self, Document};
 use crate::net;
 use crate::paint::{Color, DecodedImage};
-use crate::style::{compute_style, Display, Style, TextAlign};
+use crate::style::{compute_style, Display, Style, StyleEngine, TextAlign};
 use crate::text::{FontKind, Fonts};
 
 #[derive(Clone, Debug)]
@@ -40,6 +40,8 @@ pub enum DisplayItem {
         baseline: f32,
         text: String,
         style: TextStyle,
+        /// Advance width of the run, used to measure shrink-to-fit boxes.
+        width: f32,
     },
     Image {
         x: f32,
@@ -68,14 +70,18 @@ pub struct LayoutResult {
 
 struct Ctx<'a> {
     fonts: &'a Fonts,
+    engine: &'a StyleEngine,
     base_url: Option<Url>,
     images: HashMap<String, Option<Arc<DecodedImage>>>,
 }
 
-/// Lay out a whole document at `viewport_width` CSS pixels.
-pub fn layout_document(doc: &Document, viewport_width: f32, fonts: &Fonts) -> LayoutResult {
+/// Lay out a whole document in a `viewport_width` x `viewport_height` viewport.
+pub fn layout_document(doc: &Document, viewport_width: f32, viewport_height: f32, fonts: &Fonts) -> LayoutResult {
+    let vw = viewport_width.max(1.0);
+    let engine = StyleEngine::collect(doc, vw, viewport_height.max(1.0));
     let mut ctx = Ctx {
         fonts,
+        engine: &engine,
         base_url: doc.url.clone(),
         images: HashMap::new(),
     };
@@ -86,7 +92,7 @@ pub fn layout_document(doc: &Document, viewport_width: f32, fonts: &Fonts) -> La
     };
 
     if let Some(html) = dom::find_first(&doc.dom.document, "html") {
-        let mut style = compute_style(&html, &Style::root());
+        let mut style = compute_style(&engine, &html, &Style::root(), vw);
         style.margin_top = 0.0;
         style.margin_right = 0.0;
         style.margin_bottom = 0.0;
@@ -109,12 +115,79 @@ pub fn layout_document(doc: &Document, viewport_width: f32, fonts: &Fonts) -> La
 }
 
 fn text_style(s: &Style) -> TextStyle {
+    let mut color = s.color;
+    if !s.visible {
+        color.a = 0;
+    }
     TextStyle {
         font: s.font_kind(),
         size: s.font_size,
-        color: s.color,
+        color,
         underline: s.underline,
     }
+}
+
+/// Push a block's background and borders into `items`.
+fn push_background_and_borders(items: &mut Vec<DisplayItem>, style: &Style, width: f32, height: f32) {
+    if !style.visible {
+        return;
+    }
+    if let Some(bg) = style.background {
+        items.push(DisplayItem::Rect {
+            x: 0.0,
+            y: 0.0,
+            w: width,
+            h: height,
+            color: bg,
+        });
+    }
+    let bc = style.border_color;
+    if style.border_top > 0.0 {
+        items.push(DisplayItem::Rect { x: 0.0, y: 0.0, w: width, h: style.border_top, color: bc });
+    }
+    if style.border_bottom > 0.0 {
+        items.push(DisplayItem::Rect {
+            x: 0.0,
+            y: height - style.border_bottom,
+            w: width,
+            h: style.border_bottom,
+            color: bc,
+        });
+    }
+    if style.border_left > 0.0 {
+        items.push(DisplayItem::Rect { x: 0.0, y: 0.0, w: style.border_left, h: height, color: bc });
+    }
+    if style.border_right > 0.0 {
+        items.push(DisplayItem::Rect {
+            x: width - style.border_right,
+            y: 0.0,
+            w: style.border_right,
+            h: height,
+            color: bc,
+        });
+    }
+}
+
+/// Horizontal extent (border box) of a block-level child: margins push it in,
+/// an explicit `width` (content box) sets its size, otherwise it fills the
+/// available space. Returns the child's left edge and border-box width.
+fn block_extent(cs: &Style, content_x: f32, content_w: f32) -> (f32, f32) {
+    let bp = cs.border_left + cs.border_right + cs.padding_left + cs.padding_right;
+    let avail = (content_w - cs.margin_left - cs.margin_right).max(0.0);
+    let mut w = match cs.width {
+        Some(cw) => (cw + bp).max(0.0),
+        None => avail,
+    };
+    if let Some(max) = cs.max_width {
+        w = w.min((max + bp).max(0.0));
+    }
+    if let Some(min) = cs.min_width {
+        w = w.max(min + bp);
+    }
+    if cs.width.is_none() {
+        w = w.min(avail);
+    }
+    (content_x + cs.margin_left, w)
 }
 
 /// Link context for a child element: `<a href>` starts a new link, anything
@@ -146,25 +219,62 @@ fn layout_block(
     items: &mut Vec<DisplayItem>,
     links: &mut Vec<LinkRect>,
 ) -> f32 {
-    let tag = dom::tag_of(node).unwrap_or_default();
-
-    // Horizontal rule: a 2px grey line with vertical margins.
-    if tag == "hr" {
-        items.push(DisplayItem::Rect {
-            x,
-            y: y + 8.0,
-            w: border_width,
-            h: 2.0,
-            color: Color::rgb(200, 200, 200),
-        });
-        return 18.0;
-    }
-
-    let content_x = x + style.padding_left;
-    let content_y = y + style.padding_top;
-    let content_w = (border_width - style.padding_left - style.padding_right).max(0.0);
+    let border_width = border_width.max(0.0);
+    let content_x = x + style.border_left + style.padding_left;
+    let content_y = y + style.border_top + style.padding_top;
+    let content_w =
+        (border_width - style.border_left - style.border_right - style.padding_left - style.padding_right).max(0.0);
 
     let mut local: Vec<DisplayItem> = Vec::new();
+    let natural_h = layout_block_contents(node, style, content_x, content_y, content_w, link, ctx, &mut local, links);
+    let mut content_h = style.height.unwrap_or(natural_h);
+    if let Some(min) = style.min_height {
+        content_h = content_h.max(min);
+    }
+    if let Some(max) = style.max_height {
+        content_h = content_h.min(max.max(0.0));
+    }
+    let border_h = content_h + style.padding_top + style.padding_bottom + style.border_top + style.border_bottom;
+
+    // List markers are drawn in the parent's padding area.
+    if let Some(m) = &marker {
+        let ts = text_style(style);
+        let w = ctx.fonts.text_width(ts.font, ts.size, m);
+        let baseline = content_y + ctx.fonts.ascent(ts.font, ts.size);
+        local.push(DisplayItem::Glyphs {
+            x: content_x - w - 6.0,
+            baseline,
+            text: m.clone(),
+            style: ts,
+            width: w,
+        });
+    }
+
+    // Background first, then borders, then the block's own content on top.
+    let mut box_items: Vec<DisplayItem> = Vec::new();
+    push_background_and_borders(&mut box_items, style, border_width, border_h);
+    for it in box_items {
+        items.push(shift_item(&it, x, y));
+    }
+    items.extend(local);
+    border_h
+}
+
+/// Lay out the children of a block into `items` / `links`, with the content
+/// box starting at (`content_x`, `content_y`) and `content_w` pixels wide.
+/// Returns the natural content height.
+#[allow(clippy::too_many_arguments)]
+fn layout_block_contents(
+    node: &Handle,
+    style: &Style,
+    content_x: f32,
+    content_y: f32,
+    content_w: f32,
+    link: Option<String>,
+    ctx: &mut Ctx,
+    items: &mut Vec<DisplayItem>,
+    links: &mut Vec<LinkRect>,
+) -> f32 {
     let mut y_cursor = content_y;
     let mut pending: Vec<InlineItem> = Vec::new();
     let mut prev_mb = 0.0f32;
@@ -187,10 +297,11 @@ fn layout_block(
                     style: text_style(style),
                     link: link.clone(),
                     pre: style.pre,
+                    nowrap: style.nowrap,
                 });
             }
             NodeData::Element { .. } => {
-                let cs = compute_style(&child, style);
+                let cs = compute_style(ctx.engine, &child, style, content_w);
                 if cs.display == Display::None {
                     continue;
                 }
@@ -205,23 +316,18 @@ fn layout_block(
                             content_w,
                             style.align,
                             ctx,
-                            &mut local,
+                            items,
                             links,
                         );
                         y_cursor += h;
                     }
                     y_cursor += cs.margin_top.max(prev_mb);
 
-                    let child_x = content_x + cs.margin_left;
-                    let child_w = (content_w - cs.margin_left - cs.margin_right).max(0.0);
+                    let (child_x, child_w) = block_extent(&cs, content_x, content_w);
 
                     let marker = if cs.list_item {
                         li_index += 1;
-                        match dom::tag_of(node).as_deref() {
-                            Some("ul") | Some("menu") => Some("•".to_string()),
-                            Some("ol") => Some(format!("{li_index}.")),
-                            _ => None,
-                        }
+                        cs.list_style.marker(li_index)
                     } else {
                         None
                     };
@@ -236,7 +342,7 @@ fn layout_block(
                         marker,
                         child_link,
                         ctx,
-                        &mut local,
+                        items,
                         links,
                     );
                     y_cursor += h;
@@ -253,39 +359,12 @@ fn layout_block(
     if !pending.is_empty() {
         y_cursor += prev_mb;
         prev_mb = 0.0;
-        let h = layout_inline(pending, content_x, y_cursor, content_w, style.align, ctx, &mut local, links);
+        let h = layout_inline(pending, content_x, y_cursor, content_w, style.align, ctx, items, links);
         y_cursor += h;
     }
     y_cursor += prev_mb;
 
-    let content_h = (y_cursor - content_y).max(0.0);
-    let border_h = content_h + style.padding_top + style.padding_bottom;
-
-    // List markers are drawn in the parent's padding area.
-    if let Some(m) = &marker {
-        let ts = text_style(style);
-        let w = ctx.fonts.text_width(ts.font, ts.size, m);
-        let baseline = content_y + ctx.fonts.ascent(ts.font, ts.size);
-        local.push(DisplayItem::Glyphs {
-            x: content_x - w - 6.0,
-            baseline,
-            text: m.clone(),
-            style: ts,
-        });
-    }
-
-    // Background first, then the block's own content on top of it.
-    if let Some(bg) = style.background {
-        items.push(DisplayItem::Rect {
-            x,
-            y,
-            w: border_width,
-            h: border_h,
-            color: bg,
-        });
-    }
-    items.extend(local);
-    border_h
+    (y_cursor - content_y).max(0.0)
 }
 
 enum InlineItem {
@@ -294,6 +373,7 @@ enum InlineItem {
         style: TextStyle,
         link: Option<String>,
         pre: bool,
+        nowrap: bool,
     },
     Break,
     Image {
@@ -306,6 +386,14 @@ enum InlineItem {
         w: f32,
         h: f32,
         bg: Color,
+        link: Option<String>,
+    },
+    /// A laid-out inline-block box: internal display items relative to its top-left.
+    Block {
+        w: f32,
+        h: f32,
+        items: Vec<DisplayItem>,
+        links: Vec<LinkRect>,
         link: Option<String>,
     },
 }
@@ -415,10 +503,11 @@ fn collect_inline(
                     style: text_style(style),
                     link: child_link.clone(),
                     pre: style.pre,
+                    nowrap: style.nowrap,
                 });
             }
             NodeData::Element { .. } => {
-                let cs = compute_style(&child, style);
+                let cs = compute_style(ctx.engine, &child, style, avail_w);
                 if cs.display == Display::None {
                     continue;
                 }
@@ -430,9 +519,11 @@ fn collect_inline(
                         out.push(InlineItem::Box {
                             w,
                             h,
-                            bg: Color::rgb(232, 234, 237),
+                            bg: cs.background.unwrap_or(Color::rgb(232, 234, 237)),
                             link: child_link.clone(),
                         });
+                    } else {
+                        collect_inline_block(&child, &cs, child_link.as_deref(), out, avail_w, ctx);
                     }
                     continue;
                 }
@@ -442,6 +533,149 @@ fn collect_inline(
             _ => {}
         }
     }
+}
+
+/// Translate a display item by (`dx`, `dy`).
+fn shift_item(item: &DisplayItem, dx: f32, dy: f32) -> DisplayItem {
+    match item {
+        DisplayItem::Rect { x, y, w, h, color } => DisplayItem::Rect {
+            x: x + dx,
+            y: y + dy,
+            w: *w,
+            h: *h,
+            color: *color,
+        },
+        DisplayItem::Glyphs {
+            x,
+            baseline,
+            text,
+            style,
+            width,
+        } => DisplayItem::Glyphs {
+            x: x + dx,
+            baseline: baseline + dy,
+            text: text.clone(),
+            style: style.clone(),
+            width: *width,
+        },
+        DisplayItem::Image { x, y, w, h, image } => DisplayItem::Image {
+            x: x + dx,
+            y: y + dy,
+            w: *w,
+            h: *h,
+            image: image.clone(),
+        },
+    }
+}
+
+/// Natural (max-content) right edge of the items produced by a probe layout.
+fn content_extent(items: &[DisplayItem], links: &[LinkRect]) -> f32 {
+    let mut right = 0.0f32;
+    for it in items {
+        let r = match it {
+            DisplayItem::Rect { x, w, .. } => x + w,
+            DisplayItem::Glyphs { x, width, .. } => x + width,
+            DisplayItem::Image { x, w, .. } => x + w,
+        };
+        if r.is_finite() {
+            right = right.max(r);
+        }
+    }
+    for l in links {
+        let r = l.x + l.w;
+        if r.is_finite() {
+            right = right.max(r);
+        }
+    }
+    right
+}
+
+/// Lay out an `inline-block` element (or any non-replaced inline-level box
+/// with a box model). Returns it as one inline item: first pass measures the
+/// natural width with a wide probe, then the real pass lays it out at the
+/// final width.
+fn collect_inline_block(
+    node: &Handle,
+    style: &Style,
+    link: Option<&str>,
+    out: &mut Vec<InlineItem>,
+    avail_w: f32,
+    ctx: &mut Ctx,
+) {
+    let bp_h = style.border_left + style.border_right + style.padding_left + style.padding_right;
+    let bp_v = style.border_top + style.border_bottom + style.padding_top + style.padding_bottom;
+    let max_avail = if avail_w > 0.0 { avail_w } else { 1.0 };
+    let link_owned = link.map(|s| s.to_string());
+
+    let border_w = match style.width {
+        Some(w) => (w + bp_h).max(0.0).min(max_avail),
+        None => {
+            let probe_avail = max_avail.max(100_000.0);
+            let mut probe_items = Vec::new();
+            let mut probe_links = Vec::new();
+            layout_block_contents(
+                node,
+                style,
+                0.0,
+                0.0,
+                probe_avail,
+                link_owned.clone(),
+                ctx,
+                &mut probe_items,
+                &mut probe_links,
+            );
+            let natural = content_extent(&probe_items, &probe_links);
+            let mut bw = natural + bp_h;
+            if let Some(max) = style.max_width {
+                bw = bw.min(max + bp_h);
+            }
+            if let Some(min) = style.min_width {
+                bw = bw.max(min + bp_h);
+            }
+            bw.clamp(0.0, max_avail)
+        }
+    };
+    if border_w <= 0.0 {
+        return;
+    }
+    let inner_x = style.border_left + style.padding_left;
+    let inner_y = style.border_top + style.padding_top;
+    let content_w = (border_w - bp_h).max(0.0);
+    let mut inner_items = Vec::new();
+    let mut inner_links = Vec::new();
+    let natural_h = layout_block_contents(
+        node,
+        style,
+        inner_x,
+        inner_y,
+        content_w,
+        link_owned.clone(),
+        ctx,
+        &mut inner_items,
+        &mut inner_links,
+    );
+    let mut content_h = style.height.unwrap_or(natural_h);
+    if let Some(min) = style.min_height {
+        content_h = content_h.max(min);
+    }
+    if let Some(max) = style.max_height {
+        content_h = content_h.min(max.max(0.0));
+    }
+    let border_h = content_h + bp_v;
+
+    let mut items: Vec<DisplayItem> = Vec::new();
+    push_background_and_borders(&mut items, style, border_w, border_h);
+    items.extend(inner_items);
+    if border_h <= 0.0 {
+        return;
+    }
+    out.push(InlineItem::Block {
+        w: border_w,
+        h: border_h,
+        items,
+        links: inner_links,
+        link: link_owned,
+    });
 }
 
 fn normalize_ws(s: &str) -> String {
@@ -485,6 +719,13 @@ enum Tok {
         bg: Color,
         link: Option<String>,
     },
+    Block {
+        w: f32,
+        h: f32,
+        items: Vec<DisplayItem>,
+        links: Vec<LinkRect>,
+        link: Option<String>,
+    },
 }
 
 fn tokenize(items: Vec<InlineItem>) -> Vec<Tok> {
@@ -494,7 +735,10 @@ fn tokenize(items: Vec<InlineItem>) -> Vec<Tok> {
             InlineItem::Break => toks.push(Tok::Break),
             InlineItem::Image { image, w, h, link } => toks.push(Tok::Image { image, w, h, link }),
             InlineItem::Box { w, h, bg, link } => toks.push(Tok::Box { w, h, bg, link }),
-            InlineItem::Text { text, style, link, pre } => {
+            InlineItem::Block { w, h, items, links, link } => {
+                toks.push(Tok::Block { w, h, items, links, link })
+            }
+            InlineItem::Text { text, style, link, pre, nowrap } => {
                 if pre {
                     let mut rest: &str = &text;
                     while !rest.is_empty() {
@@ -532,7 +776,7 @@ fn tokenize(items: Vec<InlineItem>) -> Vec<Tok> {
                                 text: (*part).to_string(),
                                 style: style.clone(),
                                 link: link.clone(),
-                                nowrap: false,
+                                nowrap,
                             });
                         }
                         if i < last {
@@ -588,6 +832,12 @@ enum PieceKind {
         w: f32,
         h: f32,
         bg: Color,
+        link: Option<String>,
+    },
+    Block {
+        h: f32,
+        items: Vec<DisplayItem>,
+        links: Vec<LinkRect>,
         link: Option<String>,
     },
 }
@@ -710,6 +960,13 @@ fn layout_inline(
                 }
                 push_piece(&mut cur, w, PieceKind::Box { w, h, bg, link });
             }
+            Tok::Block { w, h, items, links, link } => {
+                if !cur.pieces.is_empty() && cur.width + w > max_width {
+                    trim_trailing_space(&mut cur);
+                    lines.push(std::mem::take(&mut cur));
+                }
+                push_piece(&mut cur, w, PieceKind::Block { h, items, links, link });
+            }
         }
     }
 
@@ -733,7 +990,7 @@ fn layout_inline(
                     height = height.max(fonts.line_height(style.font, style.size));
                     ascent = ascent.max(fonts.ascent(style.font, style.size));
                 }
-                PieceKind::Image { h, .. } | PieceKind::Box { h, .. } => {
+                PieceKind::Image { h, .. } | PieceKind::Box { h, .. } | PieceKind::Block { h, .. } => {
                     ascent = ascent.max(*h);
                     height = height.max(*h + 4.0);
                 }
@@ -760,6 +1017,7 @@ fn layout_inline(
                         baseline,
                         text: text.clone(),
                         style: style.clone(),
+                        width: p.w,
                     });
                     if let Some(url) = link {
                         links.push(LinkRect {
@@ -804,6 +1062,27 @@ fn layout_inline(
                             x: px,
                             y: by,
                             w: *w,
+                            h: *h,
+                            url: url.clone(),
+                        });
+                    }
+                }
+                PieceKind::Block { h, items, links: block_links, link } => {
+                    let by = baseline - *h;
+                    for it in items {
+                        items_out.push(shift_item(it, px, by));
+                    }
+                    for l in block_links {
+                        let mut shifted = l.clone();
+                        shifted.x += px;
+                        shifted.y += by;
+                        links.push(shifted);
+                    }
+                    if let Some(url) = link {
+                        links.push(LinkRect {
+                            x: px,
+                            y: by,
+                            w: p.w,
                             h: *h,
                             url: url.clone(),
                         });

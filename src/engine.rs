@@ -59,7 +59,7 @@ pub fn render_source(source: &str, url: Option<Url>, opts: &RenderOptions) -> Re
     let text = doc.text_content();
 
     let fonts = Fonts::load();
-    let layout = layout_document(&doc, width as f32, &fonts);
+    let layout = layout_document(&doc, width as f32, height as f32, &fonts);
 
     let mut canvas = Canvas::new(width, height, Color::WHITE);
     let mut cache = GlyphCache::new();
@@ -71,7 +71,13 @@ pub fn render_source(source: &str, url: Option<Url>, opts: &RenderOptions) -> Re
             DisplayItem::Rect { x, y, w, h, color } => {
                 canvas.fill_rect(*x, *y - scroll, *w, *h, *color);
             }
-            DisplayItem::Glyphs { x, baseline, text, style } => {
+            DisplayItem::Glyphs {
+                x,
+                baseline,
+                text,
+                style,
+                ..
+            } => {
                 paint::draw_text(
                     &mut canvas,
                     &fonts,
