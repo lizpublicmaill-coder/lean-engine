@@ -219,13 +219,18 @@ fn stylesheet_parses_comments_and_selector_lists() {
     assert_eq!(sheet.rules[2].selectors.len(), 1);
 
     // the three selectors really are h1, h2.title and #main > p
-    let doc = Document::parse_html("<html><body><div id=\"main\"><h1>T</h1></div><h2 class=\"title\">T</h2></body></html>", None);
+    let doc = Document::parse_html(
+        "<html><body><div id=\"main\"><p>P</p><h1>T</h1></div><h2 class=\"title\">T</h2></body></html>",
+        None,
+    );
     let h1 = find_first(&doc.dom.document, "h1").expect("h1");
     let h2 = find_first(&doc.dom.document, "h2").expect("h2");
+    let p = find_first(&doc.dom.document, "p").expect("p inside #main");
     let body = find_first(&doc.dom.document, "body").expect("body");
     assert!(matches(&sheet.rules[0].selectors[0], &h1));
     assert!(matches(&sheet.rules[0].selectors[1], &h2));
-    assert!(matches(&sheet.rules[0].selectors[2], &h1));
+    assert!(matches(&sheet.rules[0].selectors[2], &p), "#main > p matches the p child of #main");
+    assert!(!matches(&sheet.rules[0].selectors[2], &h1), "#main > p does not match an h1");
     assert!(!matches(&sheet.rules[0].selectors[2], &body));
 }
 
@@ -915,7 +920,7 @@ const INLINE_HTML: &str = r#"<html><head><style>
   p { color: #ff0000; font-size: 30px !important; }
   #x { color: #00ff00 !important; }
   .imp { color: #800080 !important; background-color: #ffff00 !important; }
-  .normal { color: #000080; font-size: 12px; }
+  .normal { color: #000080; font-size: 12px; font-style: italic; }
 </style></head><body>
 <p id="x" class="imp" style="color: #0000ff; background-color: #ffffff; font-size: 10px">x</p>
 <p id="y" class="imp" style="color: #ffa500 !important">y</p>
@@ -927,7 +932,8 @@ fn cascade_inline_and_important() {
     // normal inline declarations beat normal stylesheet rules...
     let z = style_for(INLINE_HTML, "z", 1000.0);
     assert_eq!(z.color, Color::rgb(0, 0x80, 0x80), "inline style beats the .normal class rule");
-    assert_eq!(z.font_size, 12.0, "the class rule still applies where inline does not set a value");
+    assert_eq!(z.font_size, 30.0, "the tag-level !important rule beats the .normal class rule too");
+    assert!(z.italic, "the .normal class rule still applies where neither inline nor !important sets a value");
     assert_eq!(z.padding_left, 7.0);
 
     // ...but stylesheet !important rules beat normal inline declarations, including
@@ -1617,4 +1623,12 @@ fn render_simple_fixture_still_works() {
         .filter(|px| px[0] < 250 || px[1] < 250 || px[2] < 250)
         .count();
     assert!(non_white > 5_000, "expected visible text pixels, got {non_white}");
+}
+
+#[test]
+fn debug_is_pseudo_tokens() {
+    let toks = tokenize(":is(.a, #x)");
+    let list = parse_selector_list(&toks);
+    let spec = list.first().map(specificity);
+    panic!("toks={:?} count={} list={:?} spec={:?}", toks, list.len(), list, spec);
 }

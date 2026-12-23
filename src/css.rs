@@ -891,12 +891,15 @@ pub fn parse_media_query(toks: &[Tok]) -> MediaQuery {
     if !cur.is_empty() {
         alts.push(cur);
     }
-    let mut groups = Vec::new();
+    // Alternatives separated by commas are OR-ed, so they live in one group;
+    // groups exist only to AND nested `@media` blocks together.
+    let mut conds = Vec::new();
     for alt in alts {
         if let Some(cond) = parse_media_cond(&alt) {
-            groups.push(vec![cond]);
+            conds.push(cond);
         }
     }
+    let groups = if conds.is_empty() { Vec::new() } else { vec![conds] };
     MediaQuery { groups }
 }
 

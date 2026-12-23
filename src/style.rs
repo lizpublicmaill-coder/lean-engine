@@ -264,7 +264,7 @@ fn ua_style(node: &Handle, parent: &Style) -> Style {
             s.margin_right = 8.0;
             s.margin_bottom = 8.0;
             s.margin_left = 8.0;
-            s.background = Some(Color::WHITE);
+            // The canvas is already white; body stays transparent like in browsers.
         }
         "h1" => {
             s.font_size = parent_size * 2.0;
@@ -1087,7 +1087,7 @@ fn apply_declaration(style: &mut Style, parent: &Style, name: &str, value: &str,
                 style.border_color = parent.border_color;
             } else if lower == "currentcolor" {
                 style.border_color = style.color;
-            } else if let Some(c) = parse_color(v.split_whitespace().next().unwrap_or("")) {
+            } else if let Some(c) = parse_color(v).or_else(|| parse_color(v.split_whitespace().next().unwrap_or(""))) {
                 style.border_color = c;
             }
         }
