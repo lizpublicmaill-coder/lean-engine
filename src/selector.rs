@@ -177,7 +177,9 @@ pub fn parse_selector_list(toks: &[Tok]) -> Vec<Complex> {
     let mut depth = 0i32;
     for t in toks {
         match t {
-            Tok::LParen | Tok::LBracket => {
+            // A `Function` token already includes its opening parenthesis, so it
+            // must raise the depth too (otherwise `:is(.a, .b)` splits at the comma).
+            Tok::Function(_) | Tok::LParen | Tok::LBracket => {
                 depth += 1;
                 cur.push(t.clone());
             }

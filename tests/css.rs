@@ -1628,22 +1628,19 @@ fn render_simple_fixture_still_works() {
 }
 
 #[test]
-fn debug_is_pseudo_tokens() {
-    let toks = tokenize(":is(.a, #x)");
-    let plain = tokenize(".a, #x");
-    let plain_list = parse_selector_list(&plain);
-    let inner: Vec<Tok> = toks[2..7].to_vec();
-    let inner_list = parse_selector_list(&inner);
-    let tail = vec![toks[5].clone(), toks[6].clone()];
-    let tail_list = parse_selector_list(&tail);
-    panic!(
-        "plain_count={} plain={:?} inner={:?} inner_count={} inner_list={:?} tail={:?} tail_count={}",
-        plain_list.len(),
-        plain_list,
-        inner,
-        inner_list.len(),
-        inner_list,
-        tail,
-        tail_list.len()
-    );
+fn selector_list_keeps_comma_separated_alternatives_inside_functional_pseudos() {
+    // Regression: Function tokens imply an opening parenthesis, so a comma inside
+    // :is()/:where()/:not() must not split the outer selector list.
+    let list = parse_selector_list(&tokenize("p:is(.lead, .deep)"));
+    assert_eq!(list.len(), 1, "the comma belongs to :is(), not to the outer selector list");
+    assert_eq!(specificity(&list[0]), Specificity(0, 1, 1));
+
+    let doc = selector_doc();
+    let p1 = must_id(&doc, "p1");
+    let nested = must_id(&doc, "nested");
+    assert!(matches(&list[0], &p1));
+    assert!(matches(&list[0], &nested));
+
+    let list = parse_selector_list(&tokenize(":is(.a, #x)"));
+    assert_eq!(specificity(&list[0]), Specificity(1, 0, 0), ":is() takes its most specific argument");
 }
