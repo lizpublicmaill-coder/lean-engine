@@ -497,6 +497,7 @@ fn selector_attribute_operators_and_case_flag() {
     let doc = selector_doc();
     let top = must_id(&doc, "top");
     let p1 = must_id(&doc, "p1");
+    let nested = must_id(&doc, "nested");
     let link1 = must_id(&doc, "link1");
     let link2 = must_id(&doc, "link2");
     let link3 = must_id(&doc, "link3");
@@ -1039,7 +1040,7 @@ fn font_size_units_em_rem_percent_and_keywords() {
     assert_eq!(style_for(html, "pt", 1000.0).font_size, 16.0, "12pt = 16px");
     let large = style_for(html, "large", 1000.0).font_size;
     assert!((large - 19.2).abs() < 0.01, "large is 1.2 * 16 = 19.2px, got {large}");
-    assert_eq!(style_for(html, "h1", 1000.0).font_size, 48.0, "h1 { font-size: 3rem } is 3 * 16 = 48px");
+    assert_eq!(style_for(html, "h1", 1000.0).font_size, 48.0, "h1 {{ font-size: 3rem }} is 3 * 16 = 48px");
 
     // rem follows the root element's font size; em and % follow the parent
     let rooted = r#"<html><head><style>
@@ -1233,7 +1234,7 @@ fn font_weight_family_shorthand_and_list_styles() {
     assert!(!style_for(html, "w500", 1000.0).bold, "500 is not bold");
     assert!(style_for(html, "w600", 1000.0).bold, "600 and above is bold");
     assert!(style_for(html, "w700", 1000.0).bold);
-    assert!(!style_for(html, "wnormal", 1000.0).bold, "b { font-weight: normal } is not bold");
+    assert!(!style_for(html, "wnormal", 1000.0).bold, "b {{ font-weight: normal }} is not bold");
     assert!(style_for(html, "wbolder", 1000.0).bold);
     assert!(!style_for(html, "wlighter", 1000.0).bold);
 
