@@ -45,3 +45,19 @@ neighbour for now. Missing or undecodable images are skipped silently.
 Every push to `main` builds `--release --locked`, runs `cargo test --release`, renders all fixture pages and
 (best effort) example.com and wikipedia.org, and uploads `render-out` as an artifact. No local toolchain
 download is needed to develop the engine.
+
+## D8 — Script fallback fonts, loaded lazily (M1)
+
+The primary family (Segoe UI / Arial / Consolas) covers Latin and most European scripts but not CJK, Indic
+or Thai. `Fonts::resolve` returns the primary font when it has the glyph, otherwise the first fallback with
+the glyph. Fallback files (Microsoft YaHei, SimSun, Yu Gothic, Malgun Gothic, Nirmala UI, Leelawadee UI,
+Ebrima, Segoe UI Symbol) are parsed on first use through a `OnceLock`, so Latin-only pages never pay for
+them. Layout and paint both go through `resolve`, so advances and drawn glyphs always agree.
+
+## D9 — Viewer = headless model + Win32 shell (M7 start)
+
+`ViewerModel` owns history, scroll offset, the current `Rendered` frame and the BGRA copy blitted to the
+window. It has no Win32 dependencies and is tested in CI (back/forward, truncation, reload, scroll
+clamping, resize relayout, link hit testing). `viewer_win32.rs` is a raw `windows-sys` window: WM_SIZE
+re-layout, WM_MOUSEWHEEL/keys scroll, WM_LBUTTONDOWN follows links, F5 reloads, Backspace goes back.
+No tabs, address bar or editable input yet; those wait for the M4 session API.

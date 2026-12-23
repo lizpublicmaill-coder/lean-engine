@@ -3,6 +3,7 @@
 //!   lean-engine fetch  <url> [--max-bytes N]
 //!   lean-engine dom    <url|file> [--text]
 //!   lean-engine render <url|file> --out out.png [--width N] [--height N] [--scroll N]
+//!   lean-engine view   <url|file> [--width N] [--height N]      (Windows, native window)
 //!   lean-engine version
 
 use std::path::Path;
@@ -33,6 +34,7 @@ fn main() -> ExitCode {
         "fetch" => cmd_fetch(rest),
         "dom" => cmd_dom(rest),
         "render" => cmd_render(rest),
+        "view" => cmd_view(rest),
         other => Err(format!("unknown command: {other}")),
     };
     match result {
@@ -51,6 +53,7 @@ fn print_usage() {
            lean-engine fetch  <url> [--max-bytes N]\n  \
            lean-engine dom    <url|file> [--text]\n  \
            lean-engine render <url|file> --out out.png [--width N] [--height N] [--scroll N]\n  \
+           lean-engine view   <url|file> [--width N] [--height N]\n  \
            lean-engine version",
         env!("CARGO_PKG_VERSION")
     );
@@ -162,4 +165,21 @@ fn cmd_render(args: &[String]) -> Result<(), String> {
     println!("fonts:     {}", if rendered.fonts_loaded { "loaded" } else { "not found (text measured with fallbacks)" });
     println!("png:       {out} ({} bytes)", rendered.png.len());
     Ok(())
+}
+
+fn cmd_view(args: &[String]) -> Result<(), String> {
+    let pos = positional(args);
+    let target = pos.first().ok_or_else(|| "view: missing <url|file>".to_string())?;
+    let width = flag_value(args, "--width").and_then(|v| v.parse::<u32>().ok()).unwrap_or(1000);
+    let height = flag_value(args, "--height").and_then(|v| v.parse::<u32>().ok()).unwrap_or(760);
+    let normalized = if target.starts_with("http://")
+        || target.starts_with("https://")
+        || target.starts_with("file://")
+        || Path::new(target).exists()
+    {
+        target.clone()
+    } else {
+        format!("https://{target}")
+    };
+    lean_engine::viewer::run(&normalized, width, height)
 }

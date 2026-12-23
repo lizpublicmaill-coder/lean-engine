@@ -1,7 +1,13 @@
 //! Fonts: loading system fonts, measuring text and exposing line metrics.
 //! Glyph rasterisation lives in [`crate::paint::draw_text`].
+//!
+//! The primary family (Segoe UI, Arial, ...) is loaded up front. Script
+//! fallbacks (CJK, Indic, Thai, ...) are loaded lazily the first time a
+//! character is not covered by the primary font, so pages that only use Latin
+//! text never pay for the large CJK font files.
 
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use fontdue::{Font, FontSettings};
 
@@ -26,12 +32,22 @@ fn candidate_dirs() -> Vec<PathBuf> {
     dirs
 }
 
+/// Load the first available font from `names`. `.ttc` files are collections;
+/// `(name, index)` picks the face inside them.
 fn load_first(dirs: &[PathBuf], names: &[&str]) -> Option<(Font, PathBuf)> {
     for dir in dirs {
         for name in names {
-            let path = dir.join(name);
+            let (file, index) = match name.split_once('#') {
+                Some((file, idx)) => (file, idx.parse::<u32>().unwrap_or(0)),
+                None => (*name, 0),
+            };
+            let path = dir.join(file);
             if let Ok(bytes) = std::fs::read(&path) {
-                if let Ok(font) = Font::from_bytes(bytes, FontSettings::default()) {
+                let settings = FontSettings {
+                    collection_index: index,
+                    ..FontSettings::default()
+                };
+                if let Ok(font) = Font::from_bytes(bytes, settings) {
                     return Some((font, path));
                 }
             }
@@ -40,12 +56,47 @@ fn load_first(dirs: &[PathBuf], names: &[&str]) -> Option<(Font, PathBuf)> {
     None
 }
 
+/// Fallback families for scripts the primary font does not cover. Order
+/// matters: Simplified Chinese, Japanese, Korean, then Indic/Thai/other and
+/// finally the symbol font.
+const FALLBACK_REGULAR: &[&str] = &[
+    "msyh.ttc",
+    "simsun.ttc",
+    "msgothic.ttc",
+    "YuGothR.ttc",
+    "malgun.ttf",
+    "nirmala.ttf",
+    "leelawui.ttf",
+    "ebrima.ttf",
+    "seguisym.ttf",
+];
+
+const FALLBACK_BOLD: &[&str] = &[
+    "msyhbd.ttc",
+    "msyh.ttc",
+    "simsun.ttc",
+    "msgothic.ttc",
+    "YuGothB.ttc",
+    "malgunbd.ttf",
+    "malgun.ttf",
+    "nirmalab.ttf",
+    "leelawuib.ttf",
+    "ebrimabd.ttf",
+    "seguisym.ttf",
+];
+
+struct Fallbacks {
+    regular: Vec<Font>,
+    bold: Vec<Font>,
+}
+
 pub struct Fonts {
     regular: Option<Font>,
     bold: Option<Font>,
     italic: Option<Font>,
     bold_italic: Option<Font>,
     mono: Option<Font>,
+    fallbacks: OnceLock<Fallbacks>,
     /// Path of the font file used for regular text, if any.
     pub source: Option<PathBuf>,
 }
@@ -56,7 +107,10 @@ impl Fonts {
     /// glyphs are not drawn.
     pub fn load() -> Fonts {
         let dirs = candidate_dirs();
-        let regular = load_first(&dirs, &["segoeui.ttf", "arial.ttf", "tahoma.ttf", "verdana.ttf", "DejaVuSans.ttf"]);
+        let regular = load_first(
+            &dirs,
+            &["segoeui.ttf", "arial.ttf", "tahoma.ttf", "verdana.ttf", "DejaVuSans.ttf"],
+        );
         let source = regular.as_ref().map(|(_, p)| p.clone());
         let regular_font = regular.map(|(f, _)| f);
         let bold = load_first(&dirs, &["segoeuib.ttf", "arialbd.ttf", "tahomabd.ttf", "verdanab.ttf"]).map(|(f, _)| f);
@@ -69,6 +123,7 @@ impl Fonts {
             italic,
             bold_italic,
             mono,
+            fallbacks: OnceLock::new(),
             source,
         }
     }
@@ -88,10 +143,54 @@ impl Fonts {
         specific.as_ref().or(self.regular.as_ref()).or(self.mono.as_ref())
     }
 
+    fn fallbacks(&self) -> &Fallbacks {
+        self.fallbacks.get_or_init(|| {
+            let dirs = candidate_dirs();
+            Fallbacks {
+                regular: FALLBACK_REGULAR
+                    .iter()
+                    .filter_map(|name| load_first(&dirs, &[name]).map(|(f, _)| f))
+                    .collect(),
+                bold: FALLBACK_BOLD
+                    .iter()
+                    .filter_map(|name| load_first(&dirs, &[name]).map(|(f, _)| f))
+                    .collect(),
+            }
+        })
+    }
+
+    /// Pick the font that should draw `ch` for `kind`: the primary font when
+    /// it has the glyph, otherwise the first fallback that does. Returns the
+    /// font together with a stable slot id (used as part of the glyph cache
+    /// key; `0` is the primary font).
+    pub fn resolve(&self, kind: FontKind, ch: char) -> Option<(u32, &Font)> {
+        if let Some(font) = self.get(kind) {
+            if font.has_glyph(ch) {
+                return Some((0, font));
+            }
+        }
+        let fb = self.fallbacks();
+        let prefer_bold = matches!(kind, FontKind::Bold | FontKind::BoldItalic);
+        if prefer_bold {
+            if let Some((i, font)) = fb.bold.iter().enumerate().find(|(_, f)| f.has_glyph(ch)) {
+                return Some((1000 + i as u32, font));
+            }
+        }
+        if let Some((i, font)) = fb.regular.iter().enumerate().find(|(_, f)| f.has_glyph(ch)) {
+            return Some((1 + i as u32, font));
+        }
+        if !prefer_bold {
+            if let Some((i, font)) = fb.bold.iter().enumerate().find(|(_, f)| f.has_glyph(ch)) {
+                return Some((1000 + i as u32, font));
+            }
+        }
+        None
+    }
+
     /// Advance width of a single character in pixels.
     pub fn measure(&self, kind: FontKind, px: f32, ch: char) -> f32 {
-        match self.get(kind) {
-            Some(font) => font.metrics(ch, px).advance_width,
+        match self.resolve(kind, ch) {
+            Some((_, font)) => font.metrics(ch, px).advance_width,
             None => {
                 if ch == ' ' {
                     px * 0.3

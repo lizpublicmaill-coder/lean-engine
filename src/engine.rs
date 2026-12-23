@@ -35,6 +35,11 @@ pub struct Rendered {
     pub title: String,
     pub status: u16,
     pub png: Vec<u8>,
+    /// Raw RGBA8 pixels of the rendered viewport (top-left origin), used by the
+    /// interactive viewer to blit straight into a window.
+    pub rgba: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
     pub text: String,
     pub links: Vec<LinkRect>,
     pub document_height: f32,
@@ -99,12 +104,16 @@ pub fn render_source(source: &str, url: Option<Url>, opts: &RenderOptions) -> Re
     }
 
     let png = canvas.to_png()?;
+    let rgba = canvas.pixels.clone();
 
     Ok(Rendered {
         final_url: url.map(|u| u.to_string()).unwrap_or_default(),
         title,
         status: 0,
         png,
+        rgba,
+        width: width as u32,
+        height: height as u32,
         text,
         links: layout.links,
         document_height: layout.height,

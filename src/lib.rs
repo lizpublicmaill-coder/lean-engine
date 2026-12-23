@@ -21,6 +21,7 @@ pub mod net;
 pub mod paint;
 pub mod style;
 pub mod text;
+pub mod viewer;
 
 pub use engine::{render_file, render_source, render_url, RenderOptions, Rendered};
 pub use layout::LinkRect;

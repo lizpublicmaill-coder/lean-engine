@@ -174,9 +174,10 @@ impl Canvas {
     }
 }
 
-/// Cache of rasterised glyphs, keyed by font kind, pixel size and character.
+/// Cache of rasterised glyphs, keyed by font kind, pixel size, character and
+/// the resolved font slot (primary font or a fallback).
 pub struct GlyphCache {
-    map: HashMap<(FontKind, u32, char), (Metrics, Vec<u8>)>,
+    map: HashMap<(FontKind, u32, char, u32), (Metrics, Vec<u8>)>,
 }
 
 impl GlyphCache {
@@ -205,24 +206,27 @@ pub fn draw_text(
     let mut pen = x;
     let base_i = baseline.round() as i32;
 
-    if let Some(font) = fonts.get(kind) {
-        for ch in text.chars() {
-            let key = (kind, px.to_bits(), ch);
-            if !cache.map.contains_key(&key) {
-                let (metrics, bitmap) = font.rasterize(ch, px);
-                cache.map.insert(key, (metrics, bitmap));
+    for ch in text.chars() {
+        let (slot, font) = match fonts.resolve(kind, ch) {
+            Some(found) => found,
+            None => {
+                pen += fonts.measure(kind, px, ch);
+                continue;
             }
-            if let Some((metrics, bitmap)) = cache.map.get(&key) {
-                let gx = pen.round() as i32 + metrics.xmin;
-                let gy = base_i - (metrics.ymin + metrics.height as i32);
-                if metrics.width > 0 && metrics.height > 0 {
-                    canvas.draw_mask(gx, gy, metrics.width, metrics.height, bitmap, color);
-                }
-                pen += metrics.advance_width;
-            }
+        };
+        let key = (kind, px.to_bits(), ch, slot);
+        if !cache.map.contains_key(&key) {
+            let (metrics, bitmap) = font.rasterize(ch, px);
+            cache.map.insert(key, (metrics, bitmap));
         }
-    } else {
-        pen += fonts.text_width(kind, px, text);
+        if let Some((metrics, bitmap)) = cache.map.get(&key) {
+            let gx = pen.round() as i32 + metrics.xmin;
+            let gy = base_i - (metrics.ymin + metrics.height as i32);
+            if metrics.width > 0 && metrics.height > 0 {
+                canvas.draw_mask(gx, gy, metrics.width, metrics.height, bitmap, color);
+            }
+            pen += metrics.advance_width;
+        }
     }
 
     if underline {
