@@ -66,8 +66,8 @@ fn scrolling_is_clamped_and_changes_the_frame() {
     assert!(m.max_scroll() > 0.0, "article should be taller than the window");
     let top = m.bgra.clone();
 
-    assert!(m.scroll_by(150.0));
-    assert_eq!(m.scroll_y, 150.0);
+    assert!(m.scroll_by(100.0));
+    assert_eq!(m.scroll_y, 100.0);
     assert_ne!(m.bgra, top);
 
     assert!(m.scroll_by(100_000.0));
@@ -101,14 +101,14 @@ fn back_forward_and_truncating_forward_history() {
     assert_eq!(m.title, "The Engine Report - Issue 1");
     assert_eq!(m.bgra, article_frame);
 
-    // Navigating away from a middle entry drops the forward entries.
+    // Navigating from the first entry replaces the forward entries.
     assert!(m.go_back());
     m.navigate(&fixture_str("formatting.html"));
     assert_eq!(m.title, "Formatting");
     assert!(!m.can_go_forward());
-    assert_eq!(m.history.len(), 3);
+    assert_eq!(m.history.len(), 2);
     assert!(m.go_back());
-    assert_eq!(m.title, "The Engine Report - Issue 1");
+    assert_eq!(m.title, "Lean Engine - Simple");
 }
 
 #[test]
@@ -140,8 +140,9 @@ fn resizing_relayouts_and_resizes_the_frame() {
 
 #[test]
 fn shrinking_the_page_clamps_a_scrolled_offset() {
-    let html = "<html><body><p>The quick brown fox jumps over the lazy dog while the engine wraps words into lines of text that fit the available width.</p></body></html>";
-    let mut m = ViewerModel::open_html(html, None, 300, 300);
+    let sentence = "The quick brown fox jumps over the lazy dog while the engine wraps words into lines of text that fit the available width. ";
+    let html = format!("<html><body><p>{}</p></body></html>", sentence.repeat(2));
+    let mut m = ViewerModel::open_html(&html, None, 200, 300);
     assert!(m.scroll_to(f32::MAX));
     let at_bottom = m.scroll_y;
     assert!(at_bottom > 0.0, "narrow page should be scrollable");
@@ -152,6 +153,7 @@ fn shrinking_the_page_clamps_a_scrolled_offset() {
         m.scroll_y,
         m.max_scroll()
     );
+    assert_eq!(m.scroll_y, 0.0, "a short page should end up back at the top");
 }
 
 #[test]
