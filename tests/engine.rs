@@ -21,7 +21,7 @@ fn opts() -> RenderOptions {
 }
 
 fn png_size(png: &[u8]) -> (u32, u32) {
-    let mut decoder = png::Decoder::new(png);
+    let decoder = png::Decoder::new(png);
     let reader = decoder.read_info().expect("valid png");
     let info = reader.info();
     (info.width, info.height)

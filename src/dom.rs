@@ -30,7 +30,7 @@ impl Document {
             Some(node) => {
                 let mut title = String::new();
                 collect_text(&node, &mut title);
-                title.trim().to_string()
+                title.split_whitespace().collect::<Vec<_>>().join(" ")
             }
             None => String::new(),
         }
@@ -102,7 +102,7 @@ fn collect_text(node: &Handle, out: &mut String) {
         }
         NodeData::Element { name, .. } => {
             let tag: &str = name.local.as_ref();
-            if matches!(tag, "script" | "style" | "noscript" | "template" | "head") {
+            if matches!(tag, "script" | "style" | "noscript" | "template" | "head") || attr(node, "hidden").is_some() {
                 return;
             }
             for child in node.children.borrow().iter() {
