@@ -451,16 +451,11 @@ impl MediaQuery {
             .all(|alts| alts.is_empty() || alts.iter().any(|c| c.matches(w, h)))
     }
 
-    /// Conjunction of two queries (for nested `@media`).
+    /// Conjunction of two queries (for nested `@media`): each side is a list
+    /// of OR-groups, and the conjunction simply requires both lists to hold.
     pub fn and(&self, other: &MediaQuery) -> MediaQuery {
-        let mut groups = Vec::new();
-        for a in &self.groups {
-            for b in &other.groups {
-                let mut g = a.clone();
-                g.extend(b.iter().cloned());
-                groups.push(g);
-            }
-        }
+        let mut groups = self.groups.clone();
+        groups.extend(other.groups.iter().cloned());
         MediaQuery { groups }
     }
 }

@@ -804,7 +804,9 @@ fn ua_defaults_for_common_elements() {
     assert_eq!(body_style.display, Display::Block);
     assert_eq!(body_style.margin_top, 8.0);
     assert_eq!(body_style.margin_left, 8.0);
-    assert_eq!(body_style.background, Some(Color::WHITE));
+    // The body is transparent by default (the white canvas is the canvas, not the body);
+    // author CSS can still paint it: `body { background-color: ... }`.
+    assert_eq!(body_style.background, None);
 
     // h1 is a 2em bold block with vertical margins
     let h1 = style_for(UA_HTML, "h", 1000.0);
@@ -1466,7 +1468,7 @@ fn render_display_none_takes_no_space() {
 
     // when the middle paragraph is not hidden it takes a 20px slot and adds a third item
     assert_eq!(shown.document_height, 60.0);
-    assert_eq!(shown.display_items, 3);
+    assert_eq!(shown.display_items, 4, "three paragraph backgrounds plus one text run for HIDDEN");
     assert_eq!(pixel(&shown, 10, 10), GREEN);
     assert_eq!(pixel(&shown, 10, 30), GREEN);
     assert_eq!(pixel(&shown, 10, 50), GREEN);
@@ -1628,7 +1630,20 @@ fn render_simple_fixture_still_works() {
 #[test]
 fn debug_is_pseudo_tokens() {
     let toks = tokenize(":is(.a, #x)");
-    let list = parse_selector_list(&toks);
-    let spec = list.first().map(specificity);
-    panic!("toks={:?} count={} list={:?} spec={:?}", toks, list.len(), list, spec);
+    let plain = tokenize(".a, #x");
+    let plain_list = parse_selector_list(&plain);
+    let inner: Vec<Tok> = toks[2..7].to_vec();
+    let inner_list = parse_selector_list(&inner);
+    let tail = vec![toks[5].clone(), toks[6].clone()];
+    let tail_list = parse_selector_list(&tail);
+    panic!(
+        "plain_count={} plain={:?} inner={:?} inner_count={} inner_list={:?} tail={:?} tail_count={}",
+        plain_list.len(),
+        plain_list,
+        inner,
+        inner_list.len(),
+        inner_list,
+        tail,
+        tail_list.len()
+    );
 }
