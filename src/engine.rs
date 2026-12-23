@@ -30,6 +30,7 @@ impl Default for RenderOptions {
     }
 }
 
+#[derive(Clone, Debug)]
 pub struct Rendered {
     pub final_url: String,
     pub title: String,
