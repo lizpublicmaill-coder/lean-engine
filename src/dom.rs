@@ -94,6 +94,12 @@ pub fn find_first(node: &Handle, name: &str) -> Option<Handle> {
     None
 }
 
+const BLOCKISH_TAGS: &[&str] = &[
+    "address", "article", "aside", "blockquote", "br", "caption", "dd", "div", "dl", "dt", "fieldset", "figcaption",
+    "figure", "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "header", "hr", "html", "body", "li", "main", "nav",
+    "ol", "p", "pre", "section", "table", "td", "th", "tr", "ul",
+];
+
 fn collect_text(node: &Handle, out: &mut String) {
     match &node.data {
         NodeData::Text { contents } => {
@@ -105,8 +111,16 @@ fn collect_text(node: &Handle, out: &mut String) {
             if matches!(tag, "script" | "style" | "noscript" | "template" | "head") || attr(node, "hidden").is_some() {
                 return;
             }
+            // Separate block-level text runs so "Heading" and "Some" do not merge.
+            let block = BLOCKISH_TAGS.contains(&tag);
+            if block {
+                out.push(' ');
+            }
             for child in node.children.borrow().iter() {
                 collect_text(child, out);
+            }
+            if block {
+                out.push(' ');
             }
         }
         _ => {

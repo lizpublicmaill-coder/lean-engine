@@ -111,7 +111,9 @@ fn ignores_hidden_and_script_content_when_rendering() {
     assert!(!r.text.contains("hidden paragraph"), "hidden text leaked: {}", r.text);
     assert!(!r.text.contains("Noscript"), "noscript text leaked: {}", r.text);
     assert!(r.text.contains("Entities: & < >"), "entities not decoded: {}", r.text);
-    assert!(r.text.contains("café"), "expected é");
+    assert!(r.text.contains('\u{00a9}'), "expected copyright sign from &copy;");
+    assert!(r.text.contains('\u{2014}'), "expected em dash from &mdash;");
+    assert!(r.text.contains("Plain text, bold text, italic text"), "inline runs merged: {}", r.text);
 }
 
 #[test]
