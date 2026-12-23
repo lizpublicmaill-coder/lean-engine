@@ -141,12 +141,12 @@ fn resizing_relayouts_and_resizes_the_frame() {
 #[test]
 fn shrinking_the_page_clamps_a_scrolled_offset() {
     let sentence = "The quick brown fox jumps over the lazy dog while the engine wraps words into lines of text that fit the available width. ";
-    let html = format!("<html><body><p>{}</p></body></html>", sentence.repeat(2));
-    let mut m = ViewerModel::open_html(&html, None, 200, 300);
+    let html = format!("<html><body><p>{}</p></body></html>", sentence.repeat(4));
+    let mut m = ViewerModel::open_html(&html, None, 200, 240);
     assert!(m.scroll_to(f32::MAX));
     let at_bottom = m.scroll_y;
     assert!(at_bottom > 0.0, "narrow page should be scrollable");
-    assert!(m.resize(1000, 300));
+    assert!(m.resize(1000, 240));
     assert!(
         m.scroll_y <= m.max_scroll() + 0.01,
         "scroll {} exceeds new max {}",
