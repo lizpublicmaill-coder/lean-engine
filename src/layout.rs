@@ -211,7 +211,6 @@ fn layout_block(
                         y_cursor += h;
                     }
                     y_cursor += cs.margin_top.max(prev_mb);
-                    prev_mb = 0.0;
 
                     let child_x = content_x + cs.margin_left;
                     let child_w = (content_w - cs.margin_left - cs.margin_right).max(0.0);

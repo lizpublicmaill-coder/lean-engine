@@ -19,14 +19,19 @@ impl Document {
         let mut input = html.as_bytes();
         let dom = parse_document(RcDom::default(), Default::default())
             .from_utf8()
-            .read_from(&mut input);
+            .read_from(&mut input)
+            .unwrap_or_default();
         Document { dom, url }
     }
 
     /// Text of the first `<title>` element, trimmed.
     pub fn title(&self) -> String {
         match find_first(&self.dom.document, "title") {
-            Some(node) => collect_text(&node).trim().to_string(),
+            Some(node) => {
+                let mut title = String::new();
+                collect_text(&node, &mut title);
+                title.trim().to_string()
+            }
             None => String::new(),
         }
     }
@@ -47,7 +52,10 @@ impl Document {
 /// Local name of an element node, or `None` for non-element nodes.
 pub fn tag_of(node: &Handle) -> Option<String> {
     match &node.data {
-        NodeData::Element { name, .. } => Some(name.local.as_ref().to_string()),
+        NodeData::Element { name, .. } => {
+            let local: &str = name.local.as_ref();
+            Some(local.to_string())
+        }
         _ => None,
     }
 }
