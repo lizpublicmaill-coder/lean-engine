@@ -1,0 +1,34 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>The Engine Report - Issue 1</title>
+</head>
+<body>
+  <header>
+    <h1>The Engine Report</h1>
+    <p><em>Issue 1 &middot; A test page for block layout</em></p>
+  </header>
+  <main>
+    <article>
+      <h2>Why build another engine?</h2>
+      <p>Browsers are remarkable machines, but they are also very large. A lightweight engine trades completeness for a small footprint: it loads documents quickly, uses little memory per tab, and stays easy to reason about.</p>
+      <p>The first milestone is deliberately modest. A page is fetched over HTTPS, parsed into a tree, given default styles, laid out in normal flow, and painted onto a software canvas. No JavaScript runs yet, and CSS rules are not interpreted, but real pages are already readable.</p>
+      <h3>Design choices</h3>
+      <ul>
+        <li>Keep each stage a separate module with plain data between stages.</li>
+        <li>Measure memory and speed from the first commit.</li>
+        <li>Prefer pure Rust dependencies that build on a stock Windows runner.</li>
+      </ul>
+      <h3>What comes next</h3>
+      <p>A CSS cascade with selectors, colours, backgrounds and borders. After that, JavaScript and a real event loop, followed by the embedding API that a browser shell can drive.</p>
+      <blockquote>Make it work, make it right, make it fast. In that order.</blockquote>
+      <p>For more, see <a href="https://example.com/architecture">the architecture notes</a>.</p>
+    </article>
+  </main>
+  <footer>
+    <hr>
+    <p><small>Lean Engine test fixture. Not a real publication.</small></p>
+  </footer>
+</body>
+</html>

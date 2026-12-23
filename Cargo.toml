@@ -1,0 +1,29 @@
+[package]
+name = "lean-engine"
+version = "0.1.0"
+edition = "2021"
+description = "A lightweight browser engine written in Rust: fetch, HTML, CSS, layout, paint and JavaScript."
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/lizpublicmaill-coder/lean-engine"
+
+[lib]
+name = "lean_engine"
+path = "src/lib.rs"
+
+[[bin]]
+name = "lean-engine"
+path = "src/main.rs"
+
+[dependencies]
+html5ever = "0.40.1"
+markup5ever_rcdom = "0.40.1"
+ureq = "2.12"
+url = "2.5"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
+png = "0.17"
+fontdue = "0.9"
+
+[profile.release]
+opt-level = 2
+codegen-units = 16
+strip = true

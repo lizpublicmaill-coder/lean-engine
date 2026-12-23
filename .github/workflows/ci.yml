@@ -1,0 +1,65 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows:
+    name: build, test and render (windows-latest)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build release
+        run: cargo build --release --locked
+
+      - name: Run tests
+        run: cargo test --release --locked
+
+      - name: Show engine info
+        run: ./target/release/lean-engine.exe version
+
+      - name: Render fixture pages to PNG
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force out | Out-Null
+          $failed = 0
+          Get-ChildItem tests/pages/*.html | Sort-Object Name | ForEach-Object {
+            $out = "out/$($_.BaseName).png"
+            & ./target/release/lean-engine.exe render $_.FullName --out $out --width 1000 --height 760
+            if ($LASTEXITCODE -ne 0) { Write-Host "::error::render failed for $($_.Name)"; $failed++ }
+          }
+          if ($failed -gt 0) { exit 1 }
+
+      - name: Render example.com (network, non-blocking)
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          ./target/release/lean-engine.exe fetch https://example.com --max-bytes 65536
+          ./target/release/lean-engine.exe render https://example.com --out out/example.com.png --width 1000 --height 760
+
+      - name: Render wikipedia.org (network, non-blocking)
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          ./target/release/lean-engine.exe render https://www.wikipedia.org --out out/wikipedia.org.png --width 1000 --height 760
+
+      - name: Upload rendered pages
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: render-out
+          path: out/
+          if-no-files-found: warn

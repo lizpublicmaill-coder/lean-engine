@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Lean Engine - Simple</title>
+  <style>body { color: red } /* ignored until M2 */</style>
+</head>
+<body>
+  <h1>Lean Engine</h1>
+  <p>A small browser engine written in <strong>Rust</strong>. It fetches pages, builds a DOM, lays out blocks and inline text, and paints pixels.</p>
+  <p>Read the <a href="https://example.com/roadmap">roadmap</a> or the <a href="/docs/decisions">decisions</a>.</p>
+  <h2>What works today</h2>
+  <ul>
+    <li>HTTP and HTTPS fetching</li>
+    <li>HTML parsing with html5ever</li>
+    <li>Block and inline layout with wrapping</li>
+    <li>Bold, italic and monospace text</li>
+  </ul>
+  <h2>Ordered steps</h2>
+  <ol>
+    <li>Fetch</li>
+    <li>Parse</li>
+    <li>Style</li>
+    <li>Layout</li>
+    <li>Paint</li>
+  </ol>
+  <blockquote>A quote sits inside a blockquote with margins on both sides, so the line length is shorter and the text wraps sooner than body copy.</blockquote>
+  <hr>
+  <pre>fn main() {
+    println!("hello from a pre block");
+}</pre>
+  <p>End of the page.</p>
+</body>
+</html>

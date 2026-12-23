@@ -1,0 +1,148 @@
+//! High-level entry points: render a URL, a file or an HTML string to a PNG.
+
+use std::path::Path;
+
+use url::Url;
+
+use crate::dom::Document;
+use crate::layout::{layout_document, DisplayItem, LinkRect};
+use crate::net;
+use crate::paint::{self, Canvas, Color, GlyphCache};
+use crate::text::Fonts;
+
+const MAX_DOCUMENT_BYTES: usize = 16 * 1024 * 1024;
+
+#[derive(Clone, Debug)]
+pub struct RenderOptions {
+    pub width: u32,
+    pub height: u32,
+    /// Vertical scroll offset in CSS pixels.
+    pub scroll_y: f32,
+}
+
+impl Default for RenderOptions {
+    fn default() -> Self {
+        RenderOptions {
+            width: 1280,
+            height: 800,
+            scroll_y: 0.0,
+        }
+    }
+}
+
+pub struct Rendered {
+    pub final_url: String,
+    pub title: String,
+    pub status: u16,
+    pub png: Vec<u8>,
+    pub text: String,
+    pub links: Vec<LinkRect>,
+    pub document_height: f32,
+    pub display_items: usize,
+    pub images_rendered: usize,
+    pub fonts_loaded: bool,
+}
+
+/// Render an HTML source string. `url` is the base URL for relative resources.
+pub fn render_source(source: &str, url: Option<Url>, opts: &RenderOptions) -> Result<Rendered, String> {
+    let width = opts.width.clamp(1, 8192) as usize;
+    let height = opts.height.clamp(1, 8192) as usize;
+
+    let doc = Document::parse_html(source, url.clone());
+    let title = doc.title();
+    let text = doc.text_content();
+
+    let fonts = Fonts::load();
+    let layout = layout_document(&doc, width as f32, &fonts);
+
+    let mut canvas = Canvas::new(width, height, Color::WHITE);
+    let mut cache = GlyphCache::new();
+    let scroll = opts.scroll_y;
+    let mut images_rendered = 0usize;
+
+    for item in &layout.items {
+        match item {
+            DisplayItem::Rect { x, y, w, h, color } => {
+                canvas.fill_rect(*x, *y - scroll, *w, *h, *color);
+            }
+            DisplayItem::Glyphs { x, baseline, text, style } => {
+                paint::draw_text(
+                    &mut canvas,
+                    &fonts,
+                    &mut cache,
+                    style.font,
+                    style.size,
+                    *x,
+                    *baseline - scroll,
+                    text,
+                    style.color,
+                    style.underline,
+                );
+            }
+            DisplayItem::Image { x, y, w, h, image } => {
+                let dw = w.round().max(0.0) as usize;
+                let dh = h.round().max(0.0) as usize;
+                if dw > 0 && dh > 0 {
+                    canvas.draw_rgba(
+                        x.round() as i32,
+                        (y - scroll).round() as i32,
+                        dw,
+                        dh,
+                        image.width,
+                        image.height,
+                        &image.rgba,
+                    );
+                    images_rendered += 1;
+                }
+            }
+        }
+    }
+
+    let png = canvas.to_png()?;
+
+    Ok(Rendered {
+        final_url: url.map(|u| u.to_string()).unwrap_or_default(),
+        title,
+        status: 0,
+        png,
+        text,
+        links: layout.links,
+        document_height: layout.height,
+        display_items: layout.items.len(),
+        images_rendered,
+        fonts_loaded: fonts.has_fonts(),
+    })
+}
+
+/// Render a `http`, `https` or `file` URL.
+pub fn render_url(input: &str, opts: &RenderOptions) -> Result<Rendered, String> {
+    let url = Url::parse(input).map_err(|e| format!("invalid url {input}: {e}"))?;
+    match url.scheme() {
+        "http" | "https" => {
+            let fetched = net::fetch(&url, MAX_DOCUMENT_BYTES)?;
+            let source = String::from_utf8_lossy(&fetched.body);
+            let mut rendered = render_source(&source, Some(fetched.final_url.clone()), opts)?;
+            rendered.status = fetched.status;
+            rendered.final_url = fetched.final_url.to_string();
+            Ok(rendered)
+        }
+        "file" => {
+            let path = url
+                .to_file_path()
+                .map_err(|_| format!("invalid file url: {url}"))?;
+            let source = std::fs::read(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+            let source = String::from_utf8_lossy(&source);
+            render_source(&source, Some(url), opts)
+        }
+        other => Err(format!("unsupported scheme: {other}")),
+    }
+}
+
+/// Render a local HTML file.
+pub fn render_file(path: &Path, opts: &RenderOptions) -> Result<Rendered, String> {
+    let abs = path
+        .canonicalize()
+        .map_err(|e| format!("cannot resolve {}: {e}", path.display()))?;
+    let url = Url::from_file_path(&abs).map_err(|_| format!("cannot build file url for {}", abs.display()))?;
+    render_url(url.as_str(), opts)
+}
