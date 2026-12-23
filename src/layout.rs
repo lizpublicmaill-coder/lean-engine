@@ -349,7 +349,13 @@ fn layout_block_contents(
                     prev_mb = cs.margin_bottom;
                 } else {
                     let child_link = child_link_for(&child, link.as_deref(), ctx);
-                    collect_inline(&child, &cs, child_link.as_deref(), &mut pending, content_w, ctx);
+                    if cs.display == Display::InlineBlock {
+                        // A direct inline-block child of a block: emit its box
+                        // within the inline formatting context being collected.
+                        collect_inline_box(&child, &cs, child_link.as_deref(), &mut pending, content_w, ctx);
+                    } else {
+                        collect_inline(&child, &cs, child_link.as_deref(), &mut pending, content_w, ctx);
+                    }
                 }
             }
             _ => {}
@@ -512,19 +518,7 @@ fn collect_inline(
                     continue;
                 }
                 if cs.display == Display::InlineBlock {
-                    let child_tag = dom::tag_of(&child).unwrap_or_default();
-                    if child_tag == "img" {
-                        collect_image(&child, child_link.as_deref(), out, avail_w, ctx);
-                    } else if let Some((w, h)) = cs.replaced {
-                        out.push(InlineItem::Box {
-                            w,
-                            h,
-                            bg: cs.background.unwrap_or(Color::rgb(232, 234, 237)),
-                            link: child_link.clone(),
-                        });
-                    } else {
-                        collect_inline_block(&child, &cs, child_link.as_deref(), out, avail_w, ctx);
-                    }
+                    collect_inline_box(&child, &cs, child_link.as_deref(), out, avail_w, ctx);
                     continue;
                 }
                 // Block boxes nested inside inline content are laid out inline.
@@ -588,6 +582,32 @@ fn content_extent(items: &[DisplayItem], links: &[LinkRect]) -> f32 {
         }
     }
     right
+}
+
+/// Emit one inline-level child that has `display: inline-block`: images and
+/// replaced controls become their own items, anything else is laid out as a
+/// shrink-to-fit box.
+fn collect_inline_box(
+    child: &Handle,
+    cs: &Style,
+    link: Option<&str>,
+    out: &mut Vec<InlineItem>,
+    avail_w: f32,
+    ctx: &mut Ctx,
+) {
+    let child_tag = dom::tag_of(child).unwrap_or_default();
+    if child_tag == "img" {
+        collect_image(child, link, out, avail_w, ctx);
+    } else if let Some((w, h)) = cs.replaced {
+        out.push(InlineItem::Box {
+            w,
+            h,
+            bg: cs.background.unwrap_or(Color::rgb(232, 234, 237)),
+            link: link.map(|s| s.to_string()),
+        });
+    } else {
+        collect_inline_block(child, cs, link, out, avail_w, ctx);
+    }
 }
 
 /// Lay out an `inline-block` element (or any non-replaced inline-level box

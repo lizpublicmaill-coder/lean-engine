@@ -796,10 +796,17 @@ impl<'a> Parser<'a> {
                 end -= 1;
             }
             if end >= 2 {
-                if let (Tok::Ident(flag), Tok::Delim('!')) = (&value_toks[end - 1], &value_toks[end - 2]) {
+                if let Tok::Ident(flag) = &value_toks[end - 1] {
                     if flag.eq_ignore_ascii_case("important") {
-                        important = true;
-                        end -= 2;
+                        // Whitespace is allowed between the flag and `!`.
+                        let mut bang = end - 1;
+                        while bang > 0 && matches!(value_toks[bang - 1], Tok::Ws) {
+                            bang -= 1;
+                        }
+                        if bang > 0 && matches!(value_toks[bang - 1], Tok::Delim('!')) {
+                            important = true;
+                            end = bang - 1;
+                        }
                     }
                 }
             }

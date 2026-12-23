@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>CSS Engine Demo</title>
+  <link rel="stylesheet" href="assets/theme.css">
+  <style>
+    /* ---------- Base: element selectors, colours, typography ---------- */
+    body {
+      margin: 0;
+      background-color: #f4f1ea;          /* hex */
+      color: #1f2933;
+      font-family: Arial, Helvetica, sans-serif;
+      font-size: 15px;
+    }
+    h1 { margin: 0; font-size: 1.7rem; color: #123456; }
+    h2 { margin: 14px 0 6px 0; font-size: 1.15rem; color: rgb(18, 52, 86); }   /* rgb() */
+    h3 { margin: 0 0 4px 0; font-size: 15px; color: #123456; }
+    p { margin: 0 0 6px 0; }
+    code, kbd { font-family: monospace; font-size: 0.92em; }
+
+    /* ---------- Page shell: width / max-width, padding, border ---------- */
+    .page {
+      max-width: 900px;
+      margin: 12px 24px;
+      padding: 16px 26px 14px 26px;
+      background-color: #ffffff;
+      border: 1px solid #d8d2c4;
+    }
+
+    /* ---------- Centred hero: text-align: center ---------- */
+    .hero { text-align: center; margin-bottom: 10px; }
+    .hero p { margin: 2px 0 0 0; color: #475569; font-size: 14px; }
+
+    /* ---------- Cards: class, class+class, id, descendant and child ---------- */
+    .card {
+      display: inline-block;
+      width: 260px;
+      padding: 9px 12px;
+      margin: 0 6px 10px 0;
+      background-color: #ffffff;
+      border-left: 5px solid #64748b;
+      font-size: 14px;
+    }
+    .cards > .card { border-left-color: #2e7d32; }          /* child combinator */
+    .cards .card p { color: #334155; }                      /* descendant combinator */
+    .card.highlight { background-color: #fff8e1; border-left-color: #b26a00; }   /* two classes */
+    #special-card { background-color: #e8f1fb; border-left-color: #1d4ed8; }      /* one id beats classes */
+    .card.lists { width: 400px; }
+    .card.cascade { width: 420px; background-color: #ffffff; border-left-color: #6b21a8; margin-right: 0; }
+
+    /* ---------- Lists: square bullets, upper-roman numbers, pseudo-classes ---------- */
+    .facts { list-style: square; margin: 4px 0 6px 0; padding-left: 22px; font-size: 14px; }
+    .facts li { padding: 2px 6px; border-left: 3px solid #cbd5e1; }
+    .facts li:first-child { font-weight: bold; color: #123456; background-color: #e3f2fd; border-left-color: #1d4ed8; }
+    .facts li:nth-child(2n) { background-color: #eef2f7; }
+    .facts li:not(.plain) { font-style: italic; }
+    .roman { list-style: upper-roman; margin: 4px 0 0 0; padding-left: 30px; font-size: 14px; }
+    .roman li { padding: 2px 0; }
+
+    /* ---------- Cascade: specificity, !important and inline style="" ---------- */
+    .cascade-line { color: #6b21a8; font-size: 14px; margin: 0 0 6px 0; }   /* class: purple */
+    #cascade { color: #0f766e; }                                             /* id: teal, loses to inline */
+    #important { color: #b91c1c !important; }                                /* beats normal inline */
+    #inline-important { color: #0f766e !important; }                         /* loses to inline !important */
+
+    /* ---------- Table: th / td box model, column widths and row stripes ---------- */
+    table.props { margin-top: 2px; font-size: 13px; }
+    table.props th {
+      background-color: #123456;
+      color: #ffffff;
+      padding: 5px 9px;
+      border: 1px solid #123456;
+    }
+    table.props td {
+      padding: 4px 9px;
+      border: 1px solid #cbd5e1;
+      background-color: #ffffff;
+      color: #1f2933;
+      text-align: left;
+    }
+    table.props th:nth-child(1), table.props td:nth-child(1) { width: 210px; }
+    table.props th:nth-child(2), table.props td:nth-child(2) { width: 170px; }
+    table.props th:nth-child(3), table.props td:nth-child(3) { width: 270px; }
+    table.props tbody tr:nth-child(2n) td { background-color: #f1f5f9; }
+
+    /* ---------- Named colours, attribute selector, inline-block badges / buttons ---------- */
+    .theme { font-size: 14px; margin: 2px 0 6px 0; }        /* colour comes from the linked theme.css */
+    .badges { margin: 10px 0 6px 0; }
+    .badge {
+      display: inline-block;
+      padding: 2px 8px;
+      margin-right: 4px;
+      background-color: gold;          /* named colour */
+      color: navy;                     /* named colour */
+      font-size: 12px;
+      font-weight: bold;
+    }
+    .badge[data-state="ok"] { background-color: #d1fae5; color: seagreen; }   /* attribute selector */
+    .button {
+      display: inline-block;
+      padding: 5px 12px;
+      margin-right: 4px;
+      background-color: rgb(18, 52, 86);
+      color: #ffffff;
+      font-size: 13px;
+      font-weight: bold;
+      text-decoration: none;           /* links without an underline */
+    }
+    .button.alt { background-color: seagreen; }
+
+    /* ---------- Media queries: only one of these notes is visible at 1000px ---------- */
+    .wide-note { display: none; }
+    .narrow-note { display: none; font-size: 12px; color: #b91c1c; }
+    @media (min-width: 800px) {
+      .wide-note {
+        display: inline-block;
+        padding: 2px 8px;
+        background-color: #e0f2f1;
+        color: #00695c;
+        font-size: 12px;
+        font-weight: bold;
+      }
+    }
+    @media (max-width: 600px) {
+      .page { margin: 0; padding: 10px 12px; border: none; }
+      .card, .card.lists, .card.cascade { width: 100%; margin-right: 0; }
+      .narrow-note { display: block; }
+      .wide-note { display: none; }
+    }
+
+    /* ---------- Never painted ---------- */
+    .hidden-note { display: none; }
+
+    /* ---------- Right-aligned sign-off: text-align: right ---------- */
+    .signoff { text-align: right; font-size: 12px; font-style: italic; color: #6b7280; margin: 6px 0 0 0; }
+  </style>
+</head>
+<body>
+  <div class="page">
+    <header class="hero">
+      <h1>CSS Engine Demo</h1>
+      <p>Every block here is styled by the linked <code>theme.css</code> and this page's inline style block: selectors, the cascade, the box model and colours.</p>
+    </header>
+
+    <div class="banner theme"><strong>Linked stylesheet:</strong> <code>assets/theme.css</code> paints this banner &mdash; <code>background-color: #deb887</code>, <code>border-left: 6px solid #8b4513</code>, <code>padding: 10px 14px</code>.</div>
+
+    <h2>Cards: class, class + class and id selectors</h2>
+    <div class="cards">
+      <div class="card">
+        <h3>.card (class)</h3>
+        <p>The class rule sets the width, padding, font size and left border. <code>.cards &gt; .card</code> turns the border green.</p>
+      </div>
+      <div class="card highlight">
+        <h3>.card.highlight (two classes)</h3>
+        <p>Two classes outrank one: the background turns cream and the border turns amber.</p>
+      </div>
+      <div class="card" id="special-card">
+        <h3>#special-card (id)</h3>
+        <p>One id outranks any number of classes, so this card is pale blue with a blue border.</p>
+      </div>
+    </div>
+
+    <div class="card lists">
+      <h3>Lists &amp; pseudo-classes</h3>
+      <ul class="facts">
+        <li><code>:first-child</code> &mdash; bold, blue and tinted</li>
+        <li><code>:nth-child(2n)</code> &mdash; even rows are tinted</li>
+        <li class="plain"><code>:not(.plain)</code> italicises the other items, not this one</li>
+        <li><code>list-style: square</code> &mdash; square bullets</li>
+      </ul>
+      <ol class="roman">
+        <li>Element, class and id selectors</li>
+        <li>Attribute, child and descendant selectors</li>
+        <li>Pseudo-classes, <code>@media</code> and the cascade</li>
+      </ol>
+    </div>
+
+    <div class="card cascade">
+      <h3>Cascade, <code>!important</code> and inline styles</h3>
+      <p id="cascade" class="cascade-line" style="color: #b26a00">Inline <code>style=""</code> (orange) beats the <code>#cascade</code> and <code>.cascade-line</code> rules.</p>
+      <p id="important" class="cascade-line" style="color: #0f766e">The stylesheet <code>!important</code> rule (red) beats this normal inline teal.</p>
+      <p id="inline-important" class="cascade-line" style="color: #b91c1c !important">Inline <code>!important</code> (red) beats the stylesheet <code>!important</code> rule (teal).</p>
+    </div>
+
+    <h2>Table, badges and media queries</h2>
+    <p class="theme">The linked stylesheet's <code>.theme</code> rule colours this line; the table uses <code>th</code>, <code>td</code> and <code>:nth-child()</code>.</p>
+    <table class="props">
+      <thead>
+        <tr><th>Selector / property</th><th>Value</th><th>Effect on this page</th></tr>
+      </thead>
+      <tbody>
+        <tr><td><code>th</code>, <code>td</code></td><td><code>padding</code>, <code>border</code></td><td>Cells are inline-block boxes; the header is bold and centred.</td></tr>
+        <tr><td><code>tr:nth-child(2n) td</code></td><td><code>background-color</code></td><td>Even body rows get a light background stripe.</td></tr>
+        <tr><td><code>[data-state="ok"]</code></td><td><code>color</code>, <code>background-color</code></td><td>Attribute selector restyles the first badge below.</td></tr>
+      </tbody>
+    </table>
+
+    <p class="badges">
+      <span class="badge" data-state="ok">[data-state="ok"] badge</span>
+      <span class="badge">inline-block badge</span>
+      <a class="button" href="assets/theme.css">Open theme.css</a>
+      <a class="button alt" href="simple.html">See simple.html</a>
+    </p>
+    <p class="wide-note">@media (min-width: 800px) is active at 1000px: the cards stay side by side.</p>
+    <p class="narrow-note">@media (max-width: 600px) is active here: the cards stack and this note appears.</p>
+    <p class="hidden-note">HIDDEN PHRASE: display: none on .hidden-note keeps this sentence out of the layout.</p>
+    <p class="signoff">Rendered by lean-engine &middot; CSS Engine Demo &middot; 1000 &times; 760</p>
+  </div>
+</body>
+</html>

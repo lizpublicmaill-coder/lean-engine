@@ -1,0 +1,19 @@
+/* Linked stylesheet for tests/pages/css.html (and the M2 CSS rendering tests).
+   This is the only place in the fixture that paints the burlywood (#deb887)
+   banner background; nothing else in css.html uses that colour. */
+
+.theme {
+  color: #123456;
+}
+
+.banner {
+  background-color: #deb887;
+  color: #3b2410;
+  padding: 10px 14px;
+  border-left: 6px solid #8b4513;
+  margin-bottom: 12px;
+}
+
+.banner strong {
+  color: #5c2e0e;
+}

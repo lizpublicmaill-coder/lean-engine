@@ -56,6 +56,12 @@ jobs:
         run: |
           ./target/release/lean-engine.exe render https://www.wikipedia.org --out out/wikipedia.org.png --width 1000 --height 760
 
+      - name: Render google.com (network, non-blocking)
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          ./target/release/lean-engine.exe render https://www.google.com --out out/google.com.png --width 1000 --height 760
+
       - name: Upload rendered pages
         if: always()
         uses: actions/upload-artifact@v4
