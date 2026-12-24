@@ -18,6 +18,7 @@ pub mod colors;
 pub mod css;
 pub mod dom;
 pub mod engine;
+pub mod js;
 pub mod layout;
 pub mod net;
 pub mod paint;

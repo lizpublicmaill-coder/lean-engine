@@ -1,13 +1,14 @@
 # lean-engine
 
-A lightweight browser engine written in Rust: fetch → HTML → DOM → style → layout → paint → PNG.
+A lightweight browser engine written in Rust: fetch → HTML → DOM → JS → style → layout → paint → PNG.
 Built and tested entirely on GitHub Actions (`windows-latest`); the resulting `lean-engine.exe` and rendered
 pages are attached to every CI run as artifacts.
 
-**Status: M2 (CSS engine) done.** It loads a page over HTTP(S) or from disk, parses it with html5ever, applies
-user-agent defaults plus author CSS, lays out block and inline content with word wrapping, script font fallback and
-local images, and paints the viewport to a PNG. On Windows the same pipeline can be shown in a native window
-(`lean-engine view`). No JavaScript yet — see [Roadmap](#roadmap).
+**Status: M3 (JavaScript) done.** It loads a page over HTTP(S) or from disk, parses it with html5ever, runs its
+scripts in an embedded QuickJS runtime, applies user-agent defaults plus author CSS, lays out block and inline
+content with word wrapping, script font fallback and local images, and paints the viewport to a PNG. On Windows
+the same pipeline can be shown in a native window (`lean-engine view`). Scripts run once at load time; a live event
+loop driven by viewer input arrives in M4 — see [Roadmap](#roadmap).
 
 ### CSS support (M2)
 
@@ -45,8 +46,42 @@ positioning (`position` is ignored), flex/grid layout, `line-height`, `letter-sp
 `text-transform`, `opacity`, `border-radius`, `box-shadow`, `background-image`/gradients, `@import`, `@font-face`,
 `@supports`, `@keyframes`, generated content (`::before`/`::after`), padding/background/border on non-replaced
 inline boxes, `margin: auto` centring, `box-sizing: border-box`, `calc()`, CSS custom properties (`var()`), user
-stylesheets, UA `!important`, and any CSSOM/JS mutation. Pseudo-elements and dynamic pseudo-classes (`:hover`,
-`:visited`, `:focus`, `:active`) parse but never match a static document.
+stylesheets, UA `!important`, and any CSSOM beyond `el.style` writing the inline attribute. Pseudo-elements and
+dynamic pseudo-classes (`:hover`, `:visited`, `:focus`, `:active`) parse but never match a static document.
+
+### JavaScript (M3)
+
+- **Runtime**: QuickJS (QuickJS-NG) via `rquickjs` 0.15, one fresh runtime/context per document render with a
+  64 MB memory limit. The browser environment lives in `src/js/prelude.js`; Rust only registers low-level
+  natives on a global `__lean` object. The design is written down in [`docs/m3-js-contract.md`](docs/m3-js-contract.md).
+- **Scripts**: every `<script>` in document order, inline or external (`src`, fetched with `net::load`, 2 MB cap,
+  UTF-8 lossy). `nomodule` and non-JavaScript `type` values are skipped. Failures are recorded per script
+  (`"script #<n>: <message>"` / `"script <url>: <message>"`) instead of aborting the render.
+- **Load sequence**: scripts run after parsing, then `DOMContentLoaded` on `document` and `load` on `window` are
+  dispatched, then timers run on a virtual clock (due within 1 s, in due order, intervals re-queued, at most 256
+  callbacks), then the QuickJS job queue is drained so `fetch(...).then(...)` chains complete. Title/text
+  extraction, style, layout and paint then run on the mutated DOM, so script changes are rendered.
+- **Browser environment** (`prelude.js`): `window`/`self`/`top`/`parent`, `document`, `location`, `navigator`,
+  `console`, `localStorage`/`sessionStorage`, `fetch`/`Response`, `Event`/`CustomEvent`/`EventTarget` with
+  capture/target/bubble phases and inline `on*` attributes and properties, `Node`/`Element`/`HTMLElement`/`Text`/
+  `Comment`/`Document` wrappers, attributes, `classList`, `style` (inline attribute), `dataset`, selectors
+  (`querySelector`/`querySelectorAll`/`matches`/`closest`), `innerHTML`/`outerHTML`, timers,
+  `alert`/`confirm`/`prompt`, `atob`/`btoa`, `queueMicrotask`, `requestAnimationFrame`, `getComputedStyle`.
+- **fetch**: synchronous GET under the hood, wrapped in a JS Promise; resolves a Response-like object (`ok`,
+  `status`, `text()`, `json()`), rejects with `TypeError` on transport failure, unsupported scheme or missing
+  base URL. Relative URLs resolve against the document URL (or `<base href>`); `file:` URLs work.
+- **Output**: `Rendered` gains `scripts_run`, `js_errors`, `console_output` (`"<level>: <text>"` per call) and
+  `local_storage` (sorted key/value pairs); `js::ScriptOutput` additionally reports `timers_run`, `fetch_count`,
+  `session_storage` and `dialogs`.
+
+**Not implemented in M3**: ES modules (`type="module"`, `import`/`export`, dynamic `import()`), workers, a real
+event loop (timers run once during load within a 1 s virtual window; DOM changes from event handlers after load
+are not re-rendered — that is M4), `fetch` options (GET only, synchronous under the hood, no headers, credentials,
+CORS or cookies), `XMLHttpRequest`, `MutationObserver`, `iframe`, `document.write`, `history.pushState`, CSSOM
+(`el.style` only writes the inline attribute; layout reads it), execution of scripts inserted after parsing,
+`defer`/`async` (ignored; all scripts run in document order after parsing), persistent storage (in-memory for one
+document render), script timeouts or watchdogs beyond the memory limit, and structured error stacks (CSS, DOM and
+JS errors are reported as messages only).
 
 ## Usage
 
@@ -84,15 +119,20 @@ cargo test --release --locked
 
 Every push to `main` runs [`.github/workflows/ci.yml`](.github/workflows/ci.yml): release build, tests, fixture
 renders, and best-effort renders of example.com / wikipedia.org. Download the `render-out` artifact from the
-run to see the pages. The test suite is the existing 21 engine/viewer tests plus the new CSS suite (`tests/css.rs`,
-which covers the tokenizer/parser, selectors and specificity, colours, cascade, media queries and pixel rendering);
-CI also renders the fixture `tests/pages/css.html` with `tests/pages/assets/theme.css`.
+run to see the pages. The test suite is the existing suites plus the new JavaScript suite (`tests/js.rs`), which
+covers script discovery/execution, DOM + rendering, events, timers, storage/fetch and the fixture
+`tests/pages/js.html` (loads `tests/pages/assets/app.js` and fetches `tests/pages/assets/data.json`). CI renders
+that fixture like the others.
 
 ## Architecture
 
 ```
 src/net.rs     HTTP(S) via ureq, file:// loading, URL resolution
 src/dom.rs     html5ever -> RcDom, helpers (tag_of, attr, find_first, title, text_content)
+src/js/mod.rs  ScriptOutput, run_document: script discovery, execution, load/timer/job drain
+src/js/native.rs  QuickJS runtime (rquickjs), __lean native functions, node-id interning, capture
+src/js/fragment.rs  DOM helpers: create/clone/mutate nodes, HTML fragment parse/serialize, selectors
+src/js/prelude.js  browser environment in JavaScript, embedded with include_str!
 src/css.rs     CSS tokenizer, stylesheet/declaration/media-query parser
 src/selector.rs  selector parsing, matching, specificity
 src/colors.rs  hex, rgb()/rgba(), hsl()/hsla(), 148 named colours, transparent
@@ -106,8 +146,8 @@ src/viewer_win32.rs  Win32 window, message loop, mouse/keyboard input, DIB blit
 src/main.rs    CLI: fetch | dom | render | view | version
 ```
 
-Plain data flows between stages: `Document` → `Style` tree → `Vec<DisplayItem>` + `Vec<LinkRect>` → pixels.
-That keeps later stages (JavaScript, an embedding API, a real window) additive.
+Plain data flows between stages: `Document` → (scripts mutate the DOM) → `Style` tree → `Vec<DisplayItem>` +
+`Vec<LinkRect>` → pixels. That keeps later stages (an embedding API, a real window) additive.
 
 ## Roadmap
 
@@ -116,14 +156,15 @@ That keeps later stages (JavaScript, an embedding API, a real window) additive.
 | M0 | Workspace, CLI, CI on GitHub Actions | done |
 | M1 | Fetch → DOM → block/inline layout → PNG | done |
 | M2 | CSS: selectors, cascade, colours, backgrounds, borders, spacing, media queries | done (tables degrade to inline-block cells; see limitations above) |
-| M3 | JavaScript (QuickJS), DOM bindings, events, fetch, forms, storage | next |
-| M4 | Engine API + session semantics: views, history, cookies/cache, freeze/discard, memory accounting | planned |
+| M3 | JavaScript (QuickJS), DOM bindings, events, fetch, storage | done (load-time scripts only; see JavaScript (M3) above) |
+| M4 | Engine API + session semantics: views, history, cookies/cache, freeze/discard, memory accounting | next |
 | M5 | Ad/tracker filter engine (host list + EasyList network/cosmetic rules) | planned |
 | M6 | Extension runtime: manifests, content scripts, `chrome.*` APIs, DNR | planned |
 | M7 | Viewer window, input, scrolling, devtools | minimal viewer done; address bar, tabs, devtools next |
 
-Details and rationale are in [`docs/decisions.md`](docs/decisions.md); the contract the browser shell will use
-is sketched in [`docs/engine-api.md`](docs/engine-api.md).
+Details and rationale are in [`docs/decisions.md`](docs/decisions.md); the M3 JavaScript design and internal
+contract is [`docs/m3-js-contract.md`](docs/m3-js-contract.md); the contract the browser shell will use is sketched
+in [`docs/engine-api.md`](docs/engine-api.md).
 
 ## License
 

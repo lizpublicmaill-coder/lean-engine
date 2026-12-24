@@ -47,6 +47,14 @@ pub struct Rendered {
     pub display_items: usize,
     pub images_rendered: usize,
     pub fonts_loaded: bool,
+    /// <script> elements executed while loading the page.
+    pub scripts_run: usize,
+    /// Script failures (syntax errors, uncaught exceptions, failed loads).
+    pub js_errors: Vec<String>,
+    /// `console.*` output, one entry per call as "<level>: <text>".
+    pub console_output: Vec<String>,
+    /// localStorage contents after the scripts ran, sorted by key.
+    pub local_storage: Vec<(String, String)>,
 }
 
 /// Render an HTML source string. `url` is the base URL for relative resources.
@@ -55,6 +63,8 @@ pub fn render_source(source: &str, url: Option<Url>, opts: &RenderOptions) -> Re
     let height = opts.height.clamp(1, 8192) as usize;
 
     let doc = Document::parse_html(source, url.clone());
+    // Scripts run before style, layout and paint, so DOM changes they make are rendered.
+    let js = crate::js::run_document(&doc);
     let title = doc.title();
     let text = doc.text_content();
 
@@ -127,6 +137,10 @@ pub fn render_source(source: &str, url: Option<Url>, opts: &RenderOptions) -> Re
         display_items: layout.items.len(),
         images_rendered,
         fonts_loaded: fonts.has_fonts(),
+        scripts_run: js.scripts_run,
+        js_errors: js.errors,
+        console_output: js.console,
+        local_storage: js.local_storage,
     })
 }
 

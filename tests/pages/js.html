@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>JavaScript Demo</title>
+  <style>
+    /* Base: no default body margin, warm page background. */
+    html, body { margin: 0; }
+    body {
+      background-color: #f4f1ea;
+      color: #1f2933;
+      font-family: Arial, Helvetica, sans-serif;
+      font-size: 15px;
+    }
+    .page { width: 900px; padding: 18px 24px; }
+    h1 { margin: 0 0 6px 0; font-size: 26px; color: #123456; }
+    p { margin: 0 0 8px 0; }
+    .card {
+      width: 640px;
+      margin: 0 0 10px 0;
+      padding: 10px 14px;
+      background-color: #ffffff;
+      border: 1px solid #cbd5e1;
+      font-size: 14px;
+    }
+    .card p { margin: 4px 0 6px 0; }
+    /* Applied to #status-card by assets/app.js through classList.add('status'). */
+    .status { background-color: #ff8800; color: #ffffff; font-weight: bold; }
+    /* Result line of the click handler: assets/app.js sets its background to #00ff00 inline. */
+    .result {
+      width: 240px;
+      margin-top: 6px;
+      padding: 6px 10px;
+      background-color: #ffffff;
+      border: 1px solid #94a3b8;
+    }
+    .tag {
+      display: inline-block;
+      margin-right: 4px;
+      padding: 2px 8px;
+      background-color: #e2e8f0;
+      color: #334155;
+      font-size: 12px;
+    }
+    #event-log { margin: 6px 0 0 0; padding-left: 20px; font-size: 13px; }
+    #output ul { margin: 4px 0 6px 0; padding-left: 20px; }
+    #output li { margin: 0; padding: 0; }
+    .signoff { margin: 10px 0 0 0; font-size: 12px; color: #64748b; }
+  </style>
+  <!-- Executable script 1: early inline script. It runs after parsing, so the body exists. -->
+  <script>
+    console.log('inline head ran');
+    console.warn('inline head warning');
+    window.__inlineHead = true;
+    document.getElementById('intro').textContent =
+      'JavaScript is enabled: intro text replaced by the first inline script.';
+  </script>
+</head>
+<body>
+  <div class="page">
+    <h1>JavaScript Demo</h1>
+    <p id="intro">Static intro: this sentence is replaced by the first inline script when JavaScript runs.</p>
+
+    <div class="card" id="status-card">
+      <strong>Status:</strong> <span id="status-text">waiting for scripts</span>
+    </div>
+
+    <div class="card" id="app-card">
+      <strong>External script (assets/app.js):</strong>
+      <div id="app-output">app.js has not run yet.</div>
+    </div>
+
+    <div class="card" id="fetch-card">
+      <strong>fetch():</strong>
+      <div id="fetch-output">assets/data.json has not been fetched yet.</div>
+    </div>
+
+    <div class="card" id="event-card">
+      <strong>Events:</strong>
+      <button id="action-btn" type="button">Run action</button>
+      <div id="action-result" class="result">nothing clicked yet</div>
+      <ul id="event-log"></ul>
+    </div>
+
+    <div class="card" id="output">static output placeholder</div>
+
+    <p class="signoff">Rendered by lean-engine &middot; JavaScript Demo &middot; scripts run after parsing, before layout and paint.</p>
+  </div>
+
+  <!-- Not executable: a JSON data block and a legacy nomodule script must be skipped. -->
+  <script type="application/json">{"not":"executed"}</script>
+  <script nomodule>console.log('NOMODULE MUST NOT RUN');</script>
+
+  <!-- Executable script 2: external classic script. -->
+  <script src="assets/app.js"></script>
+
+  <!-- Executable script 3: late inline script using DOM, events, storage and timers. -->
+  <script>
+    console.log('inline late ran');
+    console.info('inline late info');
+    console.error('demo error message');
+
+    // Rebuild the output card with innerHTML, createElement and insertBefore.
+    var output = document.getElementById('output');
+    output.innerHTML = '<p id="output-title">Output rebuilt by inline script</p>';
+
+    var list = document.createElement('ul');
+    list.id = 'marker-list';
+    var items = ['alpha', 'beta', 'gamma'];
+    for (var i = 0; i < items.length; i++) {
+      var li = document.createElement('li');
+      li.className = 'marker-item';
+      li.textContent = 'marker ' + items[i];
+      list.appendChild(li);
+    }
+    output.appendChild(list);
+
+    var heading = document.createElement('p');
+    heading.id = 'marker-heading';
+    heading.textContent = 'DOM markers:';
+    output.insertBefore(heading, list);
+
+    // Click the button through dispatchEvent: app.js's listener paints #action-result green.
+    var button = document.getElementById('action-btn');
+    button.dispatchEvent(new Event('click', { bubbles: true }));
+
+    // sessionStorage is scratch space for this document only.
+    sessionStorage.setItem('demo.session', 'shared');
+    console.log('session=' + sessionStorage.getItem('demo.session'));
+
+    // Load-phase events fire after every script has run.
+    document.addEventListener('DOMContentLoaded', function () {
+      console.log('DOMContentLoaded fired');
+    });
+    window.addEventListener('load', function () {
+      console.log('load fired');
+    });
+
+    // Virtual-clock timers: drained after load, up to 1000ms.
+    setTimeout(function () {
+      var p = document.createElement('p');
+      p.id = 'timeout-marker';
+      p.textContent = 'timeout 50 marker';
+      document.getElementById('output').appendChild(p);
+      console.log('timeout 50 fired');
+    }, 50);
+
+    var ticks = 0;
+    var intervalId = setInterval(function () {
+      ticks++;
+      console.log('interval tick ' + ticks);
+      if (ticks >= 2) {
+        clearInterval(intervalId);
+      }
+    }, 400);
+  </script>
+</body>
+</html>

@@ -2,9 +2,11 @@
 
 Short architecture decision records. Newest last.
 
-Status: M0–M2 are done (M2 = CSS engine). Next is M3: JavaScript via QuickJS with DOM bindings, events, fetch and
-storage; then M4 engine API/session semantics, M5 ad/tracker blocker, M6 MV3 extension runtime, M7 viewer/input/devtools
-polish.
+Status: M0–M3 are done (M3 = JavaScript via QuickJS with DOM bindings, events, fetch and storage). Next is M4: engine
+API and session semantics (`create_view`, `navigate`, bounds/visibility/focus, title/url/loading/favicon events,
+back/forward/reload/stop, `has_unsaved_input`, freeze/resume, discard/restore, `memory_usage`, plus dispatching real
+viewer input events into the live JS runtime, form controls and navigation); then M5 ad/tracker blocker (host list +
+EasyList), M6 MV3 extension runtime, M7 viewer/input/devtools polish.
 
 ## D1 — Rust, pure-Rust dependencies (M0)
 
@@ -114,3 +116,73 @@ block with a 2 px grey top border are also part of this. Tables degrade: there i
 tables and rows are blocks and cells are wrapping inline-block boxes. Not implemented: floats, positioning, flex/grid
 layout, `margin: auto` centring, `box-sizing: border-box`, padding/background/border on non-replaced inline boxes,
 and percentage heights.
+
+## D13 — JavaScript via rquickjs with a JS prelude (M3)
+
+QuickJS (QuickJS-NG) through `rquickjs = "0.15.0"` (default `std` feature; prebuilt bindings for
+`x86_64-pc-windows-msvc`, C sources built by `cc` on the Windows runner) is a small embeddable engine with no
+external runtime to ship, so it fits a from-scratch browser. The new `src/js/` module has four parts: `mod.rs`
+(public `ScriptOutput`, `run_document(&Document) -> ScriptOutput`, orchestration), `native.rs` (QuickJS runtime,
+the `__lean` native function table, node-id interning, capture of console/dialog/fetch/storage), `fragment.rs`
+(pure DOM helpers, no rquickjs) and `prelude.js` (the browser environment, embedded with `include_str!`).
+
+Almost all of the browser environment is written in JavaScript in `prelude.js`: `window`/`self`/`top`/`parent`
+(=== `globalThis`), `document`, `location`, `navigator`, `console`, `localStorage`/`sessionStorage`,
+`fetch`/`Response`, `Event`/`CustomEvent`/`EventTarget` (capture, target and bubble phases, inline `on*`
+attributes and `on*` properties), `Node`/`Element`/`HTMLElement`/`Text`/`Comment`/`Document` wrappers,
+attributes, `classList`, the `style` object (writes the inline `style` attribute), `dataset`, timers,
+`alert`/`confirm`/`prompt`, `atob`/`btoa`, `queueMicrotask`, `requestAnimationFrame` and `getComputedStyle`.
+Rust exposes only low-level natives as plain closures on one global object, `__lean`. This keeps the Rust/QuickJS
+glue small (no per-property bindings) and makes the DOM behaviour testable in Node with a mock `__lean`.
+
+JS node ids are `i32` with `0` meaning "none"; `native.rs` interns `RcDom` handles in both directions so wrappers
+can be cached per id. All mutable interpreter state (document handle, intern table, storage maps, counters, log
+buffers) sits in a `Rc<RefCell<JsState>>` shared by the native closures. Every DOM mutation keeps `node.children`
+and `node.parent` consistent, and selector queries reuse the M2 selector engine (`css::tokenize`,
+`selector::parse_selector_list`, `selector::matches`). The full internal interface is in
+[`m3-js-contract.md`](m3-js-contract.md).
+
+## D14 — Script execution and load sequence (M3)
+
+`render_source` parses HTML, then calls `js::run_document(&doc)`, which creates a fresh QuickJS `Runtime` and
+`Context` per document (64 MB memory limit), evaluates the prelude and walks the DOM in document order. Each
+`<script>` is skipped if it has `nomodule` or a `type` attribute whose trimmed, lowercased value is not one of
+`""`, `text/javascript`, `application/javascript`, `application/ecmascript`, `text/ecmascript`. External scripts are
+resolved against the document URL and fetched with the existing `net::load` (2 MB cap, UTF-8 lossy); inline
+scripts use their concatenated text. Failures never abort the render: they are recorded in `js_errors` as
+`"script #<n>: <message>"` or `"script <url>: <message>"`, and `scripts_run` counts attempted executions.
+
+After the scripts, `__lean.fireLoad()` sets `readyState` to `"interactive"`, dispatches `DOMContentLoaded` on
+`document`, sets it to `"complete"`, dispatches `load` on `window`, and then drains timers on a virtual clock
+starting at 0: timers due at or before 1000 ms run in due order, intervals are re-queued at `due + interval`,
+nested `setTimeout` calls are honoured, and at most 256 callbacks run in total. The QuickJS job queue is then
+drained so `fetch(...).then(...)` chains complete. Only after that do title/text extraction, style collection,
+layout and paint run on the mutated DOM, so script changes are rendered. `Rendered` gains `scripts_run`,
+`js_errors`, `console_output` (`"<level>: <text>"` per console call) and `local_storage` (sorted key/value pairs);
+`ScriptOutput` additionally reports `timers_run`, `fetch_count`, `session_storage` and `dialogs`.
+
+## D15 — fetch, storage and the M3 limits (M3)
+
+`fetch` is a synchronous GET under the hood, wrapped in a JS Promise: the native side calls `net::fetch` for
+`http`/`https` (2 MB cap, lossy UTF-8; HTTP error statuses are returned as status and body, not rejections) or
+reads the file for `file:` URLs. Relative URLs resolve against the document URL or the first `<base href>`. The
+Promise resolves a Response-like object (`ok`, `status`, `text()`, `json()`) and rejects with `TypeError` on
+transport failure, an unsupported scheme or a missing base URL. `localStorage` and `sessionStorage` are in-memory
+maps for one document render and are reported in the output; `alert`/`confirm`/`prompt` record their messages
+instead of blocking.
+
+Elements cannot be constructed directly because `NodeData::Element` has private fields in
+`markup5ever_rcdom`, so `fragment.rs` creates them (and `innerHTML`) with html5ever's `parse_fragment`, validating
+tag names before building markup. `markup5ever = "0.40"` is a direct dependency for constructing attributes.
+
+Known M3 limits: no ES modules (`type="module"`, `import`/`export`, dynamic `import()`) and no workers; no real
+event loop — timers run once during load within a 1 s virtual window, and DOM changes from event handlers after
+load are not re-rendered (M4); `fetch` is GET-only and synchronous under the hood, with no headers, credentials,
+CORS or cookies; no `XMLHttpRequest`, `MutationObserver`, `iframe`, `document.write`, `history.pushState` or CSSOM
+(`el.style` only writes the inline attribute; layout reads it); scripts inserted after parsing are not executed;
+`defer`/`async` are ignored (all scripts run in document order after parsing); storage is not persistent; there
+are no script timeouts or watchdogs beyond the memory limit; and CSS, DOM and JS errors are reported as messages
+only, without structured stacks. Tests are the existing suites plus the new `tests/js.rs` suite (script
+discovery/execution, DOM + rendering, events, timers, storage/fetch, and the `tests/pages/js.html` fixture that
+loads `tests/pages/assets/app.js` and fetches `tests/pages/assets/data.json`); CI renders that fixture like the
+others.
