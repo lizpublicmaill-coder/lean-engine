@@ -21,8 +21,10 @@ use lean_engine::{
 
 #[derive(Clone, Debug)]
 struct Req {
+    method: String,
     path: String,
     headers: HashMap<String, String>,
+    body: String,
 }
 
 impl Req {
@@ -38,7 +40,7 @@ impl Req {
 struct Resp {
     status: u16,
     headers: Vec<(String, String)>,
-    body: String,
+    body: Vec<u8>,
 }
 
 impl Resp {
@@ -49,7 +51,7 @@ impl Resp {
                 "Content-Type".to_string(),
                 "text/html; charset=utf-8".to_string(),
             )],
-            body: body.into(),
+            body: body.into().into_bytes(),
         }
     }
 
@@ -60,7 +62,15 @@ impl Resp {
                 "Content-Type".to_string(),
                 "text/plain; charset=utf-8".to_string(),
             )],
-            body: body.to_string(),
+            body: body.as_bytes().to_vec(),
+        }
+    }
+
+    fn bytes(content_type: &str, body: Vec<u8>) -> Resp {
+        Resp {
+            status: 200,
+            headers: vec![("Content-Type".to_string(), content_type.to_string())],
+            body,
         }
     }
 
@@ -154,15 +164,15 @@ fn handle_conn<F: Fn(&Req) -> Resp>(mut stream: TcpStream, handler: &F, log: &Mu
     let mut buf = Vec::new();
     let mut tmp = [0u8; 1024];
     let mut retries = 0u32;
-    loop {
-        if buf.windows(4).any(|w| w == b"\r\n\r\n") {
-            break;
+    let header_end = loop {
+        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break Some(pos + 4);
         }
         match stream.read(&mut tmp) {
             Ok(0) => {
                 retries += 1;
                 if retries > 100 {
-                    break;
+                    break None;
                 }
                 thread::sleep(Duration::from_millis(1));
             }
@@ -170,6 +180,56 @@ fn handle_conn<F: Fn(&Req) -> Resp>(mut stream: TcpStream, handler: &F, log: &Mu
                 retries = 0;
                 buf.extend_from_slice(&tmp[..n]);
                 if buf.len() > 65536 {
+                    break None;
+                }
+            }
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock
+                        | std::io::ErrorKind::TimedOut
+                        | std::io::ErrorKind::Interrupted
+                ) =>
+            {
+                retries += 1;
+                if retries > 100 {
+                    break None;
+                }
+                thread::sleep(Duration::from_millis(1));
+            }
+            Err(_) => break None,
+        }
+    };
+    let Some(header_end) = header_end else {
+        return;
+    };
+    let header_text = String::from_utf8_lossy(&buf[..header_end]).to_string();
+    let mut lines = header_text.split("\r\n");
+    let req_line = lines.next().unwrap_or("");
+    let mut parts = req_line.split_whitespace();
+    let method = parts.next().unwrap_or("GET").to_string();
+    let path = parts.next().unwrap_or("/").to_string();
+    let mut headers = HashMap::new();
+    for line in lines {
+        if line.is_empty() {
+            break;
+        }
+        if let Some((k, v)) = line.split_once(':') {
+            headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
+        }
+    }
+    let content_length = headers
+        .get("content-length")
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .unwrap_or(0);
+    retries = 0;
+    while buf.len() < header_end + content_length {
+        match stream.read(&mut tmp) {
+            Ok(0) => break,
+            Ok(n) => {
+                retries = 0;
+                buf.extend_from_slice(&tmp[..n]);
+                if buf.len() > 65536 + content_length {
                     break;
                 }
             }
@@ -190,22 +250,14 @@ fn handle_conn<F: Fn(&Req) -> Resp>(mut stream: TcpStream, handler: &F, log: &Mu
             Err(_) => break,
         }
     }
-    let text = String::from_utf8_lossy(&buf);
-    let mut lines = text.split("\r\n");
-    let req_line = lines.next().unwrap_or("");
-    let mut parts = req_line.split_whitespace();
-    let _method = parts.next().unwrap_or("GET");
-    let path = parts.next().unwrap_or("/").to_string();
-    let mut headers = HashMap::new();
-    for line in lines {
-        if line.is_empty() {
-            break;
-        }
-        if let Some((k, v)) = line.split_once(':') {
-            headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
-        }
-    }
-    let req = Req { path, headers };
+    let body_end = (header_end + content_length).min(buf.len());
+    let body = String::from_utf8_lossy(&buf[header_end..body_end]).to_string();
+    let req = Req {
+        method,
+        path,
+        headers,
+        body,
+    };
     log.lock().unwrap().push(req.clone());
     let resp = handler(&req);
     let reason = match resp.status {
@@ -233,7 +285,7 @@ fn handle_conn<F: Fn(&Req) -> Resp>(mut stream: TcpStream, handler: &F, log: &Mu
         resp.body.len()
     ));
     let _ = stream.write_all(out.as_bytes());
-    let _ = stream.write_all(resp.body.as_bytes());
+    let _ = stream.write_all(&resp.body);
     let _ = stream.flush();
 }
 
@@ -432,7 +484,7 @@ fn events_order_favicon_and_status() {
         "/favicon.ico" => Resp {
             status: 204,
             headers: vec![],
-            body: String::new(),
+            body: Vec::new(),
         },
         _ => Resp::text(404, "missing"),
     });
@@ -1733,4 +1785,223 @@ localStorage.setItem('probed', 'yes');
     assert_eq!(v4.title(), "otherL=null");
     v4.navigate(&server1.url("/probe")).unwrap();
     assert_eq!(v4.title(), "L=1;S=null");
+}
+
+// ---------------------------------------------------------------------------
+// Added: subresource cookies/cache, security and POST
+// ---------------------------------------------------------------------------
+
+fn tiny_png() -> Vec<u8> {
+    let mut out = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut out, 1, 1);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        let mut writer = enc.write_header().expect("png header");
+        writer
+            .write_image_data(&[255, 0, 0, 255])
+            .expect("png data");
+    }
+    out
+}
+
+fn temp_file(ext: &str, bytes: &[u8]) -> PathBuf {
+    let n = TEMP_SEQ.fetch_add(1, Ordering::SeqCst);
+    let path = std::env::temp_dir().join(format!(
+        "lean-engine-test-{}-{}.{}",
+        std::process::id(),
+        n,
+        ext
+    ));
+    std::fs::write(&path, bytes).expect("write temp fixture");
+    path
+}
+
+static TEMP_SEQ: AtomicUsize = AtomicUsize::new(1);
+
+#[test]
+fn subresources_send_session_cookies_and_use_session_cache() {
+    let server = TestServer::start(|req| {
+        match req.path.split('?').next().unwrap_or("") {
+        "/page1" => Resp::html(&page_head(
+            "Sub 1",
+            r#"<link rel="stylesheet" href="/cookied/s.css"><link rel="stylesheet" href="/plain/s.css">"#,
+            r#"<p>subresources</p><img src="/img/p.png" width="1" height="1">"#,
+        ))
+        .header("Set-Cookie", "theme=dark; Path=/cookied")
+        .no_store(),
+        "/page2" => Resp::html(&page_head(
+            "Sub 2",
+            r#"<link rel="stylesheet" href="/cookied/s.css"><link rel="stylesheet" href="/plain/s.css">"#,
+            r#"<p>subresources</p><img src="/img/p.png" width="1" height="1">"#,
+        ))
+        .no_store(),
+        "/cookied/s.css" => {
+            Resp::bytes("text/css", b"p { color: rgb(200, 0, 0); }".to_vec())
+                .header("Cache-Control", "max-age=3600")
+        }
+        "/plain/s.css" => {
+            Resp::bytes("text/css", b"p { color: rgb(0, 0, 200); }".to_vec())
+                .header("Cache-Control", "max-age=3600")
+        }
+        "/img/p.png" => Resp::bytes("image/png", tiny_png())
+            .header("Cache-Control", "max-age=3600"),
+        _ => Resp::text(404, "missing"),
+    }
+    });
+    let engine = engine();
+    let session = engine.session("subresources");
+    let view = session.create_view(ViewOptions {
+        width: 400,
+        height: 300,
+    });
+
+    view.navigate(&server.url("/page1")).unwrap();
+    assert_eq!(view.title(), "Sub 1");
+    assert_eq!(server.requests_for("/cookied/s.css").len(), 1);
+    assert_eq!(server.requests_for("/plain/s.css").len(), 1);
+    assert_eq!(server.requests_for("/img/p.png").len(), 1);
+    let css1 = &server.requests_for("/cookied/s.css")[0];
+    assert!(
+        css1.header("cookie").contains("theme=dark"),
+        "stylesheet must receive session cookies, got {:?}",
+        css1.header("cookie")
+    );
+    assert!(
+        server.requests_for("/plain/s.css")[0]
+            .header("cookie")
+            .is_empty(),
+        "path-scoped cookie must not leak to /plain"
+    );
+
+    view.navigate(&server.url("/page2")).unwrap();
+    assert_eq!(view.title(), "Sub 2");
+    // Cookie-carrying stylesheet responses bypass the cache and are refetched.
+    let cookied = server.requests_for("/cookied/s.css");
+    assert_eq!(
+        cookied.len(),
+        2,
+        "cookie-bearing subresource should not be cached"
+    );
+    assert!(cookied[1].header("cookie").contains("theme=dark"));
+    // Cookie-free fresh stylesheet and image responses come from the session cache.
+    assert_eq!(
+        server.requests_for("/plain/s.css").len(),
+        1,
+        "fresh stylesheet should be served from the session cache"
+    );
+    assert_eq!(
+        server.requests_for("/img/p.png").len(),
+        1,
+        "fresh image should be served from the session cache"
+    );
+}
+
+#[test]
+fn web_page_cannot_load_local_file_stylesheet_or_image() {
+    let css_path = temp_file(
+        "css",
+        b"html, body { background-color: rgb(255, 0, 0) !important; margin: 0; padding: 0; }",
+    );
+    let img_path = temp_file("png", &tiny_png());
+    let css_url = Url::from_file_path(&css_path).unwrap().to_string();
+    let img_url = Url::from_file_path(&img_path).unwrap().to_string();
+    let body = format!(
+        r#"<p>local files must stay blocked</p><img src="{}" width="4" height="4">"#,
+        img_url
+    );
+    let head_extra = format!(r#"<link rel="stylesheet" href="{}">"#, css_url);
+    let html = page_head("Local block", &head_extra, &body);
+    let server = TestServer::start(move |_req| Resp::html(html.clone()).no_store());
+    let engine = engine();
+    let view = engine.session("local-block").create_view(ViewOptions {
+        width: 320,
+        height: 200,
+    });
+
+    view.navigate(&server.url("/page")).unwrap();
+    assert_eq!(view.title(), "Local block");
+    let rendered = view.rendered();
+    assert_eq!(
+        rendered.images_rendered, 0,
+        "a web page must not render local file images"
+    );
+    let red_pixels = rendered
+        .rgba
+        .chunks_exact(4)
+        .filter(|px| px[0] > 200 && px[1] < 50 && px[2] < 50)
+        .count();
+    assert_eq!(
+        red_pixels, 0,
+        "a web page must not apply a local file stylesheet"
+    );
+    let _ = std::fs::remove_file(css_path);
+    let _ = std::fs::remove_file(img_path);
+}
+
+#[test]
+fn post_form_submission_sends_urlencoded_body_and_is_not_cached() {
+    let server = TestServer::start(|req| {
+        let path = req.path.split('?').next().unwrap_or("");
+        match (req.method.as_str(), path) {
+            ("GET", "/form") => Resp::html(&page_head(
+                "Post Form",
+                "",
+                r#"<form method="post" action="/submit">
+<input name="q" value="hello world">
+<input name="n" value="a&amp;b">
+<input type="checkbox" name="cb" value="yes" checked>
+</form>
+<script>document.forms[0].requestSubmit();</script>"#,
+            ))
+            .no_store(),
+            ("POST", "/submit") => Resp::html(&page("Posted", "<p id=\"out\">posted</p>"))
+                .header("Set-Cookie", "posted=1; Path=/")
+                .header("Cache-Control", "max-age=3600"),
+            ("GET", "/check") => Resp::html(&page_head(
+                "Check",
+                "",
+                "<script>document.title = 'cookie=' + document.cookie;</script>",
+            ))
+            .no_store(),
+            _ => Resp::text(404, "missing"),
+        }
+    });
+    let engine = engine();
+    let session = engine.session("post-forms");
+    let view = session.create_view(ViewOptions {
+        width: 500,
+        height: 300,
+    });
+
+    view.navigate(&server.url("/form")).unwrap();
+    assert_eq!(view.title(), "Posted");
+    assert_eq!(view.url(), server.url("/submit"));
+    assert!(view.rendered().text.contains("posted"));
+    assert_eq!(view.history().len(), 2);
+    assert_eq!(view.history()[1].url, server.url("/submit"));
+
+    let posts = server.requests_for("/submit");
+    assert_eq!(posts.len(), 1);
+    assert_eq!(posts[0].method, "POST");
+    assert_eq!(posts[0].path, "/submit");
+    assert_eq!(posts[0].body, "q=hello%20world&n=a%26b&cb=yes");
+    assert!(posts[0]
+        .header("content-type")
+        .to_ascii_lowercase()
+        .contains("application/x-www-form-urlencoded"));
+
+    // Set-Cookie on the POST response is applied to the session jar.
+    view.navigate(&server.url("/check")).unwrap();
+    assert_eq!(view.title(), "cookie=posted=1");
+
+    // A POST response with max-age is never stored/served from the HTTP cache:
+    // submitting the form again must reach the server again.
+    view.navigate(&server.url("/form")).unwrap();
+    assert_eq!(view.title(), "Posted");
+    assert_eq!(
+        server.requests_for("/submit").len(),
+        2,
+        "POST responses must not be served from the HTTP cache"
+    );
 }

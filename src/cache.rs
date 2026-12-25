@@ -7,10 +7,13 @@
 //! The cache lives in memory for the lifetime of the session and is capped
 //! by both a per-entry and a session byte budget (see `EngineConfig`).
 
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use url::Url;
 
+use crate::cookies::CookieJar;
 use crate::net::FetchResult;
 
 #[derive(Clone, Debug)]
@@ -192,6 +195,127 @@ impl HttpCache {
 
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
+    }
+}
+
+/// Session-scoped network helper: uses one [`CookieJar`] and [`HttpCache`]
+/// for main documents, scripts, `fetch()`, stylesheets and images.
+///
+/// Cloneable and cheap; the jar and cache are shared with the session.
+#[derive(Clone)]
+pub struct SessionNet {
+    pub cookies: Rc<RefCell<CookieJar>>,
+    pub cache: Rc<RefCell<HttpCache>>,
+}
+
+impl SessionNet {
+    pub fn new(cookies: Rc<RefCell<CookieJar>>, cache: Rc<RefCell<HttpCache>>) -> SessionNet {
+        SessionNet { cookies, cache }
+    }
+
+    /// Fetch an `http(s)` resource with session cookies and the fresh-only
+    /// cache. When `bypass_cache` is true (reload) the lookup is skipped but a
+    /// cacheable response still refreshes the cache.
+    pub fn fetch(
+        &self,
+        url: &Url,
+        max_bytes: usize,
+        bypass_cache: bool,
+    ) -> Result<FetchResult, String> {
+        let max_bytes = max_bytes.max(1);
+        let cookie_hdr = self.cookies.borrow().header_for(url, true);
+        let sent_cookie = !cookie_hdr.is_empty();
+        if !bypass_cache && !sent_cookie {
+            if let Some(hit) = self.cache.borrow().lookup(url) {
+                let mut result = hit;
+                if result.body.len() > max_bytes {
+                    result.body.truncate(max_bytes);
+                    result.truncated = true;
+                }
+                return Ok(result);
+            }
+        }
+        let extra: Vec<(&str, &str)> = if sent_cookie {
+            vec![("Cookie", cookie_hdr.as_str())]
+        } else {
+            Vec::new()
+        };
+        let result = crate::net::fetch_with_headers(url, max_bytes, &extra)?;
+        let mut set_cookie = false;
+        {
+            let mut jar = self.cookies.borrow_mut();
+            for (name, value) in &result.headers {
+                if name.eq_ignore_ascii_case("set-cookie") {
+                    jar.store(&result.final_url, value);
+                    set_cookie = true;
+                }
+            }
+        }
+        {
+            let lower_headers: Vec<String> = result
+                .headers
+                .iter()
+                .map(|(k, v)| format!("{k}: {v}"))
+                .collect();
+            self.cache
+                .borrow_mut()
+                .store(url, &result, &lower_headers, sent_cookie, set_cookie);
+        }
+        Ok(result)
+    }
+
+    /// POST an `application/x-www-form-urlencoded` (or other) body with the
+    /// session cookies. POST responses are never served from or stored in the
+    /// HTTP cache, but `Set-Cookie` headers are applied to the jar.
+    pub fn post(
+        &self,
+        url: &Url,
+        max_bytes: usize,
+        content_type: &str,
+        body: &[u8],
+    ) -> Result<FetchResult, String> {
+        let cookie_hdr = self.cookies.borrow().header_for(url, true);
+        let mut extra: Vec<(&str, &str)> = vec![("Content-Type", content_type)];
+        if !cookie_hdr.is_empty() {
+            extra.push(("Cookie", cookie_hdr.as_str()));
+        }
+        let result = crate::net::fetch_with_body(url, max_bytes.max(1), &extra, body)?;
+        let mut jar = self.cookies.borrow_mut();
+        for (name, value) in &result.headers {
+            if name.eq_ignore_ascii_case("set-cookie") {
+                jar.store(&result.final_url, value);
+            }
+        }
+        Ok(result)
+    }
+
+    /// Load an `http(s)`/`file` subresource for a document whose URL is
+    /// `doc_url`. Web (`http(s)`/non-file) documents may not read `file:` URLs;
+    /// file resources are truncated to `max_bytes`.
+    pub fn load(
+        &self,
+        url: &Url,
+        max_bytes: usize,
+        doc_url: Option<&Url>,
+    ) -> Result<Vec<u8>, String> {
+        match url.scheme() {
+            "file" => {
+                if !crate::net::file_scheme_allowed(doc_url) {
+                    return Err("file: URLs are blocked for web pages".to_string());
+                }
+                let path = url
+                    .to_file_path()
+                    .map_err(|_| format!("invalid file url: {url}"))?;
+                let mut bytes = std::fs::read(&path)
+                    .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+                if bytes.len() > max_bytes {
+                    bytes.truncate(max_bytes);
+                }
+                Ok(bytes)
+            }
+            "http" | "https" => Ok(self.fetch(url, max_bytes, false)?.body),
+            other => Err(format!("unsupported scheme: {other}")),
+        }
     }
 }
 

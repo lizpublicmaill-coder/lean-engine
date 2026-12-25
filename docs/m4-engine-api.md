@@ -104,15 +104,19 @@ script/timer/event callback returns.
 
 ## Session semantics
 
-* **Cookies** (`cookies.rs`): per-session jar. `Set-Cookie` is parsed for every main-document, script
-  and `fetch` response; matching cookies are sent as `Cookie`. Name/value, `Domain` (host-only vs
-  suffix), `Path`, `Max-Age`, `Expires` (rough), `Secure`, `HttpOnly` are honoured. `document.cookie`
-  exposes non-HttpOnly cookies for the page URL and stores script cookies with default path.
-* **HTTP cache** (`cache.rs`): per-session, fresh-only. GET responses with `Cache-Control: max-age>0`
-  or a future `Expires` and without `no-store` are cached (per-entry cap 2 MB, session cap from
-  `EngineConfig`). Cached responses are reused for navigation, scripts and `fetch`; `reload()` and
-  reload-style requests bypass the cache and refresh it. Responses to requests carrying `Cookie`
-  and responses that set cookies are not cached.
+* **Cookies** (`cookies.rs`): per-session jar. `Set-Cookie` is parsed for every main-document,
+  script, `fetch` and subresource (stylesheet/image) response; matching cookies are sent as
+  `Cookie`. Name/value, `Domain` (host-only vs suffix), `Path`, `Max-Age`, `Expires` (rough),
+  `Secure`, `HttpOnly` are honoured. `document.cookie` exposes non-HttpOnly cookies for the page
+  URL and stores script cookies with default path.
+* **HTTP cache** (`cache.rs`): per-session, fresh-only. GET responses with `Cache-Control:
+  max-age>0` or a future `Expires` and without `no-store` are cached (per-entry cap 2 MB, session
+  cap from `EngineConfig`). Cached responses are reused for navigation, scripts, `fetch` and
+  subresources; `reload()` and reload-style requests bypass the cache and refresh it. Responses to
+  requests carrying `Cookie` and responses that set cookies are not cached. Form `POST` responses
+  are never cached.
+* **Origin gate**: a web (`http(s)`) page may not load `file:` subresources (stylesheets/images) —
+  the same restriction the scripts and `fetch()` apply. `file:` documents may load `file:` files.
 * **Storage**: `localStorage` is shared by every view of a session, keyed by origin
   (`scheme://host[:port]`, `file://` for files, `null` for no URL). `sessionStorage` is per view and
   survives navigations in that view, but not `discard()` or other views. A discarded/reloaded page
@@ -153,14 +157,36 @@ DOM/URL/title changes are turned into events and a fresh frame.
 * `window.history` (`length`, `pushState`, `replaceState`, `back`, `forward`, `go`) and a working
   `location` (`href`/`assign`/`replace`/`reload`/`hash`, parts parsed in JS).
 
-### Known M4 limitations
+### What M4 now covers (this milestone)
 
-* Navigation and `fetch` are synchronous; there is no event loop thread. The shell drives timers with
-  `advance_time`, and `stop()` cannot interrupt an in-flight request.
-* Form `POST` is submitted as a query string (`GET`); file uploads, `<select multiple>` lists and
-  caret/selection movement are not implemented (typing appends, `Backspace` deletes the last char).
-* Subresource stylesheets and images (CSS/images loaded by layout) do not yet send session cookies
-  or use the session cache; main documents, scripts and `fetch` do.
-* CSS `visibility`/`display` changes from script are picked up on the next frame; there are no
-  media queries for scripting yet (no `matchMedia`).
-* `navigator.cookieEnabled` is `true`; `beforeunload` prompts are not implemented.
+* **Form POST** submits with an `application/x-www-form-urlencoded` body (`L.navigatePost` →
+  `NavRequest::NavigatePost` → `SessionNet::post`). POST responses are never served from or stored
+  in the HTTP cache, but their `Set-Cookie` headers are applied to the session jar. GET still uses
+  a query string.
+* **Caret / selection editing** for text-like `<input>` and `<textarea>`: `selectionStart`/
+  `selectionEnd`, `setSelectionRange`, `select()` and `setRangeText`, plus `ArrowLeft/Right`,
+  `Home`/`End`, `Backspace` (delete selection or one code unit before the caret) and `Delete`
+  (forward). `ArrowUp`/`ArrowDown` move between lines preserving the column (clamped); `Enter`
+  inserts a newline at the caret in a textarea. Shift-extending and selection replacement work.
+* **Subresource cookies + cache**: external stylesheets and images are fetched through the session
+  cookie jar and fresh-only HTTP cache (`SessionNet` / `net::load_resource`), exactly like main
+  documents, scripts and `fetch`. A `Cookie`-bearing or `Set-Cookie` subresource is not cached.
+* **`file:` subresource block**: a web (`http(s)`) page cannot load `file:` stylesheets or images
+  (the same origin gate the scripts and `fetch()` use); `file:` pages may.
+* **Native viewer on the live engine**: `ViewerModel` and the Win32 window are backed by
+  `Engine`/`Session`/`View` (history, scroll, link clicks, resize, live timers/animations via a
+  16 ms `WM_TIMER` → `advance_time`, and keyboard/text input). The one-shot `render_*` pipeline is
+  unchanged.
+
+### Known M4 limitations (left as documented, M5 work)
+
+* Navigation and `fetch` are synchronous; there is no event loop thread. The shell drives timers
+  with `advance_time` (there is no `pending_timers` query), and `stop()` cannot interrupt an
+  in-flight request.
+* No per-view process/thread isolation or sandboxing: JS faults are contained per view
+  (`Crashed` event) but a Rust panic unwinds the whole process.
+* Not implemented: file uploads, `<select multiple>` value lists, IME composition, clipboard,
+  `window.open`, downloads, permission prompts, `beforeunload`, device-pixel-ratio / device-pixel
+  buffers, and `matchMedia`.
+* CSS `visibility`/`display` changes from script are picked up on the next frame.
+* `navigator.cookieEnabled` is `true`.

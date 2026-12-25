@@ -1,22 +1,21 @@
 //! Interactive viewer: a platform-independent page model (history, scrolling,
 //! link hit testing, resizing) plus a thin native window layer.
 //!
-//! The model is unit-testable without a display; `viewer_win32.rs` only pumps
-//! window messages and blits [`ViewerModel::bgra`] into the client area.
+//! The model is unit-testable without a display. It owns an `Engine`, a
+//! `Session` and a live `View`, and mirrors the view's visible state into the
+//! public fields the native layer and tests read. `viewer_win32.rs` only pumps
+//! window messages, feeds input into the view and blits [`ViewerModel::bgra`]
+//! into the client area.
 
 #[cfg(windows)]
 #[path = "viewer_win32.rs"]
 mod win32;
 
-use std::path::Path;
-
 use url::Url;
 
-use crate::dom::Document;
-use crate::engine::{render_source, Rendered, RenderOptions};
-use crate::net;
+use crate::engine::Rendered;
+use crate::session::{Engine, EngineConfig, Session, View, ViewOptions};
 
-const MAX_DOCUMENT_BYTES: usize = 16 * 1024 * 1024;
 const MIN_WIDTH: u32 = 200;
 const MIN_HEIGHT: u32 = 150;
 const MAX_DIMENSION: u32 = 8192;
@@ -24,14 +23,15 @@ const MAX_DIMENSION: u32 = 8192;
 /// One entry in the viewer's session history.
 #[derive(Clone, Debug)]
 pub struct HistoryEntry {
-    /// What was navigated to (URL string or file path); used by reload.
+    /// What was navigated to (URL string or file path); kept for compatibility.
     pub target: String,
+    /// Source is owned by the live [`View`] now; kept empty for compatibility.
     pub source: String,
     pub url: Option<Url>,
     pub title: String,
 }
 
-/// Platform-independent viewer state.
+/// Platform-independent viewer state, backed by a live engine view.
 pub struct ViewerModel {
     pub width: u32,
     pub height: u32,
@@ -44,32 +44,74 @@ pub struct ViewerModel {
     pub document_height: f32,
     /// Viewport pixels in BGRA order, ready for a 32-bit top-down DIB.
     pub bgra: Vec<u8>,
+    engine: Engine,
+    session: Session,
+    view: View,
 }
 
 impl ViewerModel {
+    fn from_view(engine: Engine, session: Session, view: View) -> ViewerModel {
+        let current = view.rendered();
+        let bgra = rgba_to_bgra(&current.rgba);
+        let mut model = ViewerModel {
+            width: 0,
+            height: 0,
+            scroll_y: 0.0,
+            history: Vec::new(),
+            index: 0,
+            current,
+            title: String::new(),
+            url: String::new(),
+            document_height: 0.0,
+            bgra,
+            engine,
+            session,
+            view,
+        };
+        model.sync();
+        model
+    }
+
+    /// Mirror the live view into the public fields and drain engine events.
+    fn sync(&mut self) {
+        let _ = self.engine.poll_events();
+        let rendered = self.view.rendered();
+        let (_, _, width, height) = self.view.bounds();
+        self.width = width.round().clamp(1.0, MAX_DIMENSION as f32) as u32;
+        self.height = height.round().clamp(1.0, MAX_DIMENSION as f32) as u32;
+        self.scroll_y = self.view.scroll_y();
+        self.title = self.view.title();
+        self.url = self.view.url();
+        self.document_height = self.view.document_height();
+        self.history = self
+            .view
+            .history()
+            .into_iter()
+            .map(|entry| {
+                let url = Url::parse(&entry.url)
+                    .ok()
+                    .filter(|u| matches!(u.scheme(), "http" | "https" | "file"));
+                HistoryEntry {
+                    target: entry.url,
+                    source: String::new(),
+                    url,
+                    title: entry.title,
+                }
+            })
+            .collect();
+        self.index = self.view.history_index();
+        self.bgra = rgba_to_bgra(&rendered.rgba);
+        self.current = rendered;
+    }
+
     /// Open a URL or local file and show it at `width` x `height`.
     pub fn open(target: &str, width: u32, height: u32) -> ViewerModel {
         let width = width.clamp(MIN_WIDTH, MAX_DIMENSION);
         let height = height.clamp(MIN_HEIGHT, MAX_DIMENSION);
-        let opts = RenderOptions {
-            width,
-            height,
-            scroll_y: 0.0,
-        };
-        let blank = render_source("<html><body></body></html>", None, &opts)
-            .expect("rendering an empty document cannot fail");
-        let mut model = ViewerModel {
-            width,
-            height,
-            scroll_y: 0.0,
-            history: Vec::new(),
-            index: 0,
-            title: String::new(),
-            url: String::new(),
-            document_height: 0.0,
-            bgra: rgba_to_bgra(&blank.rgba),
-            current: blank,
-        };
+        let engine = Engine::new(EngineConfig::default()).expect("creating an engine cannot fail");
+        let session = engine.session("viewer");
+        let view = session.create_view(ViewOptions { width, height });
+        let mut model = ViewerModel::from_view(engine, session, view);
         model.navigate(target);
         model
     }
@@ -78,33 +120,13 @@ impl ViewerModel {
     pub fn open_html(source: &str, url: Option<Url>, width: u32, height: u32) -> ViewerModel {
         let width = width.clamp(MIN_WIDTH, MAX_DIMENSION);
         let height = height.clamp(MIN_HEIGHT, MAX_DIMENSION);
-        let target = url.as_ref().map(|u| u.to_string()).unwrap_or_default();
-        let entry = HistoryEntry {
-            target,
-            source: source.to_string(),
-            title: Document::parse_html(source, url.clone()).title(),
-            url,
-        };
-        let opts = RenderOptions {
-            width,
-            height,
-            scroll_y: 0.0,
-        };
-        let current = render_source(source, entry.url.clone(), &opts)
-            .unwrap_or_else(|_| render_source("<html><body></body></html>", None, &opts).expect("blank page"));
-        let mut model = ViewerModel {
-            width,
-            height,
-            scroll_y: 0.0,
-            history: vec![entry],
-            index: 0,
-            title: String::new(),
-            url: String::new(),
-            document_height: 0.0,
-            bgra: Vec::new(),
-            current,
-        };
-        model.render_current();
+        let engine = Engine::new(EngineConfig::default()).expect("creating an engine cannot fail");
+        let session = engine.session("viewer");
+        let view = session.create_view(ViewOptions { width, height });
+        let url = url.as_ref().map(|u| u.to_string());
+        let mut model = ViewerModel::from_view(engine, session, view);
+        model.view.load_html(source, url.as_deref());
+        model.sync();
         model
     }
 
@@ -116,45 +138,93 @@ impl ViewerModel {
         self.index + 1 < self.history.len()
     }
 
+    /// True when the view is showing an engine-generated load/invalid-target
+    /// error document without the viewer's "could not be loaded" wording.
+    fn needs_error_repair(&self) -> bool {
+        self.title == "Error"
+            && !self.current.text.contains("could not be loaded")
+            && (self.current.text.contains("Could not load")
+                || self.current.text.contains("Invalid or unsupported URL"))
+    }
+
+    /// Replace an engine error document with the viewer's error document while
+    /// keeping the same history (prior entries plus the failed entry).
+    fn repair_error_page(&mut self) {
+        if !self.needs_error_repair() {
+            return;
+        }
+        let display = self.url.clone();
+        let detail = if display.is_empty() {
+            "no address given".to_string()
+        } else {
+            format!("Could not load {display}")
+        };
+        let html = error_html(&detail);
+        let entries = self.view.history();
+        let index = self.view.history_index().min(entries.len());
+        let prior: Vec<_> = entries.into_iter().take(index).collect();
+        let view = self.session.create_view(ViewOptions {
+            width: self.width,
+            height: self.height,
+        });
+        if !prior.is_empty() {
+            let restore_index = prior.len() - 1;
+            view.restore_history(prior, restore_index);
+        }
+        let url = if display.is_empty() {
+            None
+        } else {
+            Some(display.as_str())
+        };
+        view.load_html(&html, url);
+        let old_id = self.view.id();
+        self.engine.close_view(old_id);
+        self.view = view;
+        self.sync();
+    }
+
     /// Navigate to a URL or local path, discarding any forward history.
     pub fn navigate(&mut self, target: &str) {
-        let entry = load_entry(target);
-        self.history.truncate(self.index + 1);
-        self.history.push(entry);
-        self.index = self.history.len() - 1;
-        self.scroll_y = 0.0;
-        self.render_current();
+        if self.view.navigate(target).is_err() {
+            // `View::navigate` only rejects an empty target (or a closed view).
+            let display = if target.trim().is_empty() {
+                None
+            } else {
+                Some(target.trim())
+            };
+            self.view
+                .load_html(&error_html("no address given"), display);
+        }
+        self.sync();
+        self.repair_error_page();
     }
 
     pub fn go_back(&mut self) -> bool {
-        if !self.can_go_back() {
-            return false;
+        let changed = self.view.back();
+        self.sync();
+        if changed {
+            self.repair_error_page();
         }
-        self.index -= 1;
-        self.scroll_y = 0.0;
-        self.render_current();
-        true
+        changed
     }
 
     pub fn go_forward(&mut self) -> bool {
-        if !self.can_go_forward() {
-            return false;
+        let changed = self.view.forward();
+        self.sync();
+        if changed {
+            self.repair_error_page();
         }
-        self.index += 1;
-        self.scroll_y = 0.0;
-        self.render_current();
-        true
+        changed
     }
 
     /// Re-fetch the current history entry and render it again.
     pub fn reload(&mut self) -> bool {
-        if self.history.is_empty() {
-            return false;
+        let changed = self.view.reload();
+        self.sync();
+        if changed {
+            self.repair_error_page();
         }
-        let target = self.history[self.index].target.clone();
-        self.history[self.index] = load_entry(&target);
-        self.rerender_and_clamp();
-        true
+        changed
     }
 
     /// Resize the viewport and re-layout the page.
@@ -164,103 +234,79 @@ impl ViewerModel {
         if width == self.width && height == self.height {
             return false;
         }
-        self.width = width;
-        self.height = height;
-        self.rerender_and_clamp();
+        self.view.set_bounds(0.0, 0.0, width as f32, height as f32);
+        self.sync();
         true
-    }
-
-    /// Re-render and make sure the scroll offset still lies inside the new
-    /// document height (pages get shorter when the viewport gets wider).
-    fn rerender_and_clamp(&mut self) {
-        self.render_current();
-        let clamped = self.clamp_scroll(self.scroll_y);
-        if (clamped - self.scroll_y).abs() >= 0.5 {
-            self.scroll_y = clamped;
-            self.render_current();
-        }
     }
 
     pub fn max_scroll(&self) -> f32 {
         (self.document_height - self.height as f32).max(0.0)
     }
 
-    fn clamp_scroll(&self, y: f32) -> f32 {
-        if !y.is_finite() {
-            return 0.0;
-        }
-        y.clamp(0.0, self.max_scroll())
-    }
-
     /// Scroll to an absolute offset (clamped to the document). Returns whether
     /// the image changed.
     pub fn scroll_to(&mut self, y: f32) -> bool {
-        let target = self.clamp_scroll(y);
-        if (target - self.scroll_y).abs() < 0.5 {
-            return false;
-        }
-        self.scroll_y = target;
-        self.render_current();
-        true
+        let changed = self.view.set_scroll(y);
+        self.sync();
+        changed
     }
 
     /// Scroll by a pixel delta (positive scrolls down).
     pub fn scroll_by(&mut self, dy: f32) -> bool {
-        self.scroll_to(self.scroll_y + dy)
+        let changed = self.view.scroll_by(dy);
+        self.sync();
+        changed
     }
 
     /// Click at viewport coordinates. Follows a link when one is hit.
     pub fn click(&mut self, x: f32, y: f32) -> bool {
-        let content_y = y + self.scroll_y;
-        let hit = self
-            .current
-            .links
-            .iter()
-            .rev()
-            .find(|l| x >= l.x && x < l.x + l.w && content_y >= l.y && content_y < l.y + l.h)
-            .map(|l| l.url.clone());
-        match hit {
-            Some(url) => {
-                self.navigate(&url);
-                true
-            }
-            None => false,
-        }
+        let before_len = self.history.len();
+        let before_index = self.index;
+        let before_url = self.url.clone();
+        self.view.click(x, y);
+        self.sync();
+        let navigated = self.history.len() != before_len
+            || self.index != before_index
+            || self.url != before_url;
+        self.repair_error_page();
+        navigated
     }
 
-    fn render_current(&mut self) {
-        let entry = match self.history.get(self.index) {
-            Some(e) => e.clone(),
-            None => return,
-        };
-        let opts = RenderOptions {
-            width: self.width,
-            height: self.height,
-            scroll_y: self.scroll_y,
-        };
-        let rendered = match render_source(&entry.source, entry.url.clone(), &opts) {
-            Ok(r) => r,
-            Err(err) => match render_source(&error_html(&err), None, &opts) {
-                Ok(r) => r,
-                Err(_) => self.current.clone(),
-            },
-        };
+    /// Advance the page's JS clock (timers, animations, promise jobs) by `ms`
+    /// and refresh the frame. Returns the view's "something changed" flag.
+    pub fn advance_time(&mut self, ms: u64) -> bool {
+        let changed = self.view.advance_time(ms);
+        self.sync();
+        if changed {
+            self.repair_error_page();
+        }
+        changed
+    }
 
-        self.url = entry
-            .url
-            .as_ref()
-            .map(|u| u.to_string())
-            .unwrap_or_else(|| entry.target.clone());
-        self.title = if !rendered.title.is_empty() {
-            rendered.title.clone()
-        } else if !entry.title.is_empty() {
-            entry.title.clone()
-        } else {
-            self.url.clone()
-        };
-        self.document_height = rendered.document_height;
-        self.bgra = rgba_to_bgra(&rendered.rgba);
-        self.current = rendered;
+    /// Forward a key press to the page (e.g. `"ArrowLeft"`, `"Enter"`,
+    /// `"Tab"`, `"Delete"`, `"Escape"`). Returns whether the view accepted
+    /// input; a visual/DOM change is only known after `sync`, so this is
+    /// conservatively `true` unless the view is frozen or discarded.
+    pub fn key_down(&mut self, key: &str) -> bool {
+        let active = !self.view.is_frozen() && !self.view.is_discarded();
+        self.view.key_down(key);
+        self.sync();
+        if active {
+            self.repair_error_page();
+        }
+        active
+    }
+
+    /// Insert text into the focused editable (WM_CHAR / paste path). Returns
+    /// conservatively `true` unless the view is frozen or discarded.
+    pub fn input_text(&mut self, text: &str) -> bool {
+        let active = !self.view.is_frozen() && !self.view.is_discarded();
+        self.view.input_text(text);
+        self.sync();
+        if active {
+            self.repair_error_page();
+        }
+        active
     }
 }
 
@@ -294,56 +340,6 @@ fn error_html(message: &str) -> String {
          <body><h1>This page could not be loaded</h1><p>{}</p></body></html>",
         escape_html(message)
     )
-}
-
-fn load_entry(target: &str) -> HistoryEntry {
-    match fetch_page(target) {
-        Ok((source, url, title)) => HistoryEntry {
-            target: target.to_string(),
-            source,
-            url,
-            title,
-        },
-        Err(err) => HistoryEntry {
-            target: target.to_string(),
-            source: error_html(&err),
-            url: None,
-            title: "Error".to_string(),
-        },
-    }
-}
-
-/// Fetch a page and return `(source, final url, title)`. Network and file
-/// errors become an error page instead of aborting the viewer.
-fn fetch_page(target: &str) -> Result<(String, Option<Url>, String), String> {
-    let target = target.trim();
-    if target.is_empty() {
-        return Err("no address given".to_string());
-    }
-    let lower = target.to_ascii_lowercase();
-    let (source, url) = if lower.starts_with("http://") || lower.starts_with("https://") {
-        let url = Url::parse(target).map_err(|e| format!("invalid address: {e}"))?;
-        let fetched = net::fetch(&url, MAX_DOCUMENT_BYTES)?;
-        let source = String::from_utf8_lossy(&fetched.body).to_string();
-        (source, fetched.final_url)
-    } else if lower.starts_with("file://") {
-        let url = Url::parse(target).map_err(|e| format!("invalid address: {e}"))?;
-        let path = url
-            .to_file_path()
-            .map_err(|_| format!("invalid file address: {target}"))?;
-        let bytes = std::fs::read(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-        (String::from_utf8_lossy(&bytes).to_string(), url)
-    } else {
-        let path = Path::new(target);
-        let abs = path
-            .canonicalize()
-            .map_err(|e| format!("cannot open {target}: {e}"))?;
-        let bytes = std::fs::read(&abs).map_err(|e| format!("cannot read {}: {e}", abs.display()))?;
-        let url = Url::from_file_path(&abs).map_err(|_| format!("cannot build a file address for {}", abs.display()))?;
-        (String::from_utf8_lossy(&bytes).to_string(), url)
-    };
-    let title = Document::parse_html(&source, Some(url.clone())).title();
-    Ok((source, Some(url), title))
 }
 
 /// Open the native viewer window. Blocks until the window is closed.

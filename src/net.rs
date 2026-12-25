@@ -38,13 +38,40 @@ pub fn fetch_with_headers(
     max_bytes: usize,
     extra_headers: &[(&str, &str)],
 ) -> Result<FetchResult, String> {
+    fetch_request(url, max_bytes, extra_headers, None)
+}
+
+/// POST `body` with extra request headers (e.g. `Content-Type`, `Cookie`).
+/// HTTP error statuses are returned as normal results like [`fetch`].
+pub fn fetch_with_body(
+    url: &Url,
+    max_bytes: usize,
+    extra_headers: &[(&str, &str)],
+    body: &[u8],
+) -> Result<FetchResult, String> {
+    fetch_request(url, max_bytes, extra_headers, Some(body))
+}
+
+fn fetch_request(
+    url: &Url,
+    max_bytes: usize,
+    extra_headers: &[(&str, &str)],
+    body: Option<&[u8]>,
+) -> Result<FetchResult, String> {
     let agent = agent();
-    let mut request = agent.get(url.as_str());
+    let mut request = match body {
+        Some(_) => agent.post(url.as_str()),
+        None => agent.get(url.as_str()),
+    };
     for (name, value) in extra_headers {
         request = request.set(name, value);
     }
 
-    let resp = match request.call() {
+    let sent = match body {
+        Some(bytes) => request.send_bytes(bytes),
+        None => request.call(),
+    };
+    let resp = match sent {
         Ok(r) => r,
         Err(ureq::Error::Status(_, r)) => r,
         Err(e) => return Err(format!("request failed for {url}: {e}")),
@@ -130,5 +157,25 @@ pub fn load(url: &Url, max_bytes: usize) -> Result<Vec<u8>, String> {
         }
         "http" | "https" => Ok(fetch(url, max_bytes)?.body),
         other => Err(format!("unsupported scheme: {other}")),
+    }
+}
+
+/// Load a subresource (stylesheet, image) with optional session cookies/cache.
+/// Enforces the same `file:` origin restriction as page scripts and `fetch()`:
+/// a non-`file` document (`http`/`https`) may not load `file:` subresources.
+pub fn load_resource(
+    session: Option<&crate::cache::SessionNet>,
+    url: &Url,
+    max_bytes: usize,
+    doc_url: Option<&Url>,
+) -> Result<Vec<u8>, String> {
+    match session {
+        Some(net) => net.load(url, max_bytes, doc_url),
+        None => {
+            if url.scheme() == "file" && !file_scheme_allowed(doc_url) {
+                return Err("file: URLs are blocked for web pages".to_string());
+            }
+            load(url, max_bytes)
+        }
     }
 }

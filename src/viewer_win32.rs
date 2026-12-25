@@ -4,9 +4,12 @@
 //! Controls:
 //!   mouse wheel / PageUp / PageDown / Home / End   scroll
 //!   left click on a link                           follow it
-//!   Backspace                                      back
+//!   Backspace / Alt+Left                           back
+//!   Alt+Right                                      forward
 //!   F5                                             reload
+//!   printable keys / arrows / Enter / Tab / Delete / Escape   page input
 //!   resize the window                              re-layout at the new size
+//!   ~60 Hz timer                                   advance page timers/animations
 
 use std::ffi::c_void;
 use std::mem::{size_of, zeroed};
@@ -20,11 +23,12 @@ use windows_sys::Win32::Graphics::Gdi::{
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    AdjustWindowRectEx, CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW,
-    LoadCursorW, PostQuitMessage, RegisterClassExW, SetWindowTextW, ShowWindow, TranslateMessage,
-    CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, IDC_ARROW, MSG, SIZE_MINIMIZED, SW_SHOW,
-    WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEWHEEL, WM_NCCREATE, WM_PAINT,
-    WM_SIZE, WNDCLASSEXW, WS_OVERLAPPEDWINDOW,
+    AdjustWindowRectEx, CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, KillTimer,
+    LoadCursorW, PostQuitMessage, RegisterClassExW, SetTimer, SetWindowTextW, ShowWindow,
+    TranslateMessage, CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, IDC_ARROW, MSG,
+    SIZE_MINIMIZED, SW_SHOW, WM_CHAR, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN,
+    WM_MOUSEWHEEL, WM_NCCREATE, WM_PAINT, WM_SIZE, WM_SYSKEYDOWN, WM_TIMER, WNDCLASSEXW,
+    WS_OVERLAPPEDWINDOW,
 };
 
 use crate::viewer::ViewerModel;
@@ -33,11 +37,22 @@ use crate::viewer::ViewerModel;
 /// window procedure reaches it through this pointer (set on WM_NCCREATE).
 static STATE: AtomicPtr<ViewerModel> = AtomicPtr::new(null_mut());
 
+const TIMER_ID: usize = 1;
+const FRAME_TIMER_MS: u32 = 16;
+
 const VK_BACK: u32 = 0x08;
-const VK_END: u32 = 0x23;
-const VK_HOME: u32 = 0x24;
+const VK_TAB: u32 = 0x09;
+const VK_RETURN: u32 = 0x0D;
+const VK_ESCAPE: u32 = 0x1B;
 const VK_PRIOR: u32 = 0x21;
 const VK_NEXT: u32 = 0x22;
+const VK_END: u32 = 0x23;
+const VK_HOME: u32 = 0x24;
+const VK_LEFT: u32 = 0x25;
+const VK_UP: u32 = 0x26;
+const VK_RIGHT: u32 = 0x27;
+const VK_DOWN: u32 = 0x28;
+const VK_DELETE: u32 = 0x2E;
 const VK_F5: u32 = 0x74;
 
 fn to_wide(text: &str) -> Vec<u16> {
@@ -119,6 +134,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             EndPaint(hwnd, &ps);
             0
         }
+        WM_TIMER => {
+            if model.advance_time(u64::from(FRAME_TIMER_MS)) {
+                refresh(hwnd, model);
+            }
+            0
+        }
         WM_MOUSEWHEEL => {
             let delta = ((wparam >> 16) & 0xffff) as u16 as i16;
             if delta != 0 && model.scroll_by(-(delta as f32 / 120.0) * 72.0) {
@@ -143,6 +164,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 VK_END => model.scroll_to(f32::MAX),
                 VK_F5 => model.reload(),
                 VK_BACK => model.go_back(),
+                VK_LEFT => model.key_down("ArrowLeft"),
+                VK_RIGHT => model.key_down("ArrowRight"),
+                VK_UP => model.key_down("ArrowUp"),
+                VK_DOWN => model.key_down("ArrowDown"),
+                VK_RETURN => model.key_down("Enter"),
+                VK_TAB => model.key_down("Tab"),
+                VK_DELETE => model.key_down("Delete"),
+                VK_ESCAPE => model.key_down("Escape"),
                 _ => false,
             };
             if changed {
@@ -150,8 +179,36 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
             0
         }
+        WM_SYSKEYDOWN => {
+            // Alt+Left / Alt+Right are the browser back/forward shortcuts.
+            let changed = match wparam as u32 {
+                VK_LEFT => model.go_back(),
+                VK_RIGHT => model.go_forward(),
+                _ => return DefWindowProcW(hwnd, msg, wparam, lparam),
+            };
+            if changed {
+                refresh(hwnd, model);
+            }
+            0
+        }
+        WM_CHAR => {
+            // Printable BMP characters go to the focused editable. Control
+            // characters (Backspace/Tab/Enter/Escape) are handled on keydown,
+            // and lone UTF-16 surrogate halves are ignored.
+            if let Some(ch) = char::from_u32(wparam as u32) {
+                if !ch.is_control() {
+                    let mut buf = [0u8; 4];
+                    let text: &str = ch.encode_utf8(&mut buf);
+                    if model.input_text(text) {
+                        refresh(hwnd, model);
+                    }
+                }
+            }
+            0
+        }
         WM_ERASEBKGND => 1,
         WM_DESTROY => {
+            KillTimer(hwnd, TIMER_ID);
             STATE.store(null_mut(), Ordering::SeqCst);
             PostQuitMessage(0);
             0
@@ -229,6 +286,9 @@ pub fn run(target: &str, width: u32, height: u32) -> Result<(), String> {
 
         ShowWindow(hwnd, SW_SHOW);
         UpdateWindow(hwnd);
+
+        // Drive page timers/animations at ~60 Hz; WM_DESTROY kills the timer.
+        let _ = SetTimer(hwnd, TIMER_ID, FRAME_TIMER_MS, None);
 
         let mut msg: MSG = zeroed();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {

@@ -134,17 +134,29 @@ recorded by layout (`LayoutResult.hits`). The topmost box containing
 `View::key_down(key)` dispatches a trusted `keydown` → default action → `keyup`.
 Default actions:
 
-- Printable keys and `Backspace` edit the focused text control / `contenteditable`
+- Printable keys insert at the caret of the focused text control / `contenteditable`
   (firing `input`, marking the control user‑dirty).
+- `Backspace` deletes the current selection, or one character before the caret.
+- `Delete` deletes the current selection, or one character at the caret.
+- `ArrowLeft`/`ArrowRight` move the caret (or extend the selection with `Shift`);
+  `Home`/`End` jump to the line bounds; `ArrowUp`/`ArrowDown` move between lines
+  in a `textarea` (preserving the column, clamped) and act like `Home`/`End` in a
+  single‑line input.
 - `Enter` submits an input's form or activates a button/link (newline in `textarea`).
 - `Space` toggles checkbox or activates button/`<select>`.
 - Arrows change a focused `<select>`.
 - `Tab` moves focus.
 - `Escape` blurs.
 
+Caret/selection state is per control: `selectionStart`/`selectionEnd`,
+`setSelectionRange`, `select()` and `setRangeText` are available on text-like
+`<input>` and `<textarea>`.
+
 ### Text / IME
-`View::input_text(text)` inserts text directly (IME/paste path) into the focused
-editable and fires `input`. **No composition events yet** — text is plain insert.
+`View::input_text(text)` inserts text at the current caret (IME/paste path) of
+the focused editable and fires `input` with `inputType: 'insertText'`; a
+non‑collapsed selection is replaced. **No composition events yet** — text is a
+plain insert at the caret.
 
 ### Mouse
 `mouse_move(x, y)`, `mouse_down(x, y)`, `mouse_up(x, y)`, `click(x, y)`.
@@ -176,8 +188,11 @@ events are dispatched into the page. `document.hasFocus()` reflects the same fla
 JS navigation requests are queued by the `__lean` bridge:
 
 - `__lean.navigate(url, replace)` → `NavRequest` → applied by the session layer
+- `__lean.navigatePost(url, body)` → `NavRequest::NavigatePost` (a real `POST`)
 - `__lean.reloadPage()`, `historyBack()`, `historyForward()`, `historyGo(delta)`
-- Form submission navigates the view to the resolved URL unless default‑prevented.
+- Form submission navigates the view to the resolved URL unless default‑prevented:
+  `GET` appends a query string, `POST` sends an `application/x-www-form-urlencoded`
+  body (its response is never served from the HTTP cache, but `Set-Cookie` is applied).
 
 These produce `Loading` → `UrlChanged` → `TitleChanged` → `FaviconChanged`
 events that the shell must handle to keep the address bar, tab title, and icon in sync.

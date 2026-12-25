@@ -68,7 +68,7 @@ Key modules:
   - `prelude.js`: browser JS environment (Event/DOM wrappers, form controls, timers, storage, fetch, location/history, focus, `__leanRuntime` trusted input entry points).
   - `fragment.rs`: pure DOM mutation/serialization/query helpers for the RcDom tree.
 - `src/engine.rs` — one-shot `render_source` / `render_url` / `render_file` returning `Rendered`; thin wrappers over the same primitives.
-- `src/viewer.rs` / `src/viewer_win32.rs` — existing interactive viewer model + Win32 window (still on the pre-M4 pipeline; not yet ported to `Engine`/`View`).
+- `src/viewer.rs` / `src/viewer_win32.rs` — interactive viewer model + Win32 window, now backed by `Engine`/`Session`/`View` (history, scroll, link clicks, resize, live timers/animations via a 16 ms `WM_TIMER` → `advance_time`, keyboard/text input). One-shot `render_*` unchanged.
 - `src/main.rs` — CLI.
 
 Docs:
@@ -110,17 +110,16 @@ Exported from `src/lib.rs`:
 - Lifecycle: `navigate`, `load_html`, `back`/`forward`/`reload`/`stop`, `history`/`history_index`/`restore_history`, `discard`/`restore`/`is_discarded`, `freeze`/`resume`/`is_frozen`, `set_bounds`/`bounds`/`set_visible`, `focus`/`blur`, `set_scroll`/`scroll_by`, `capture_png`/`snapshot`/`rendered`, `advance_time`, `memory_usage`, `has_unsaved_input`.
 - Input: `mouse_move`/`mouse_down`/`mouse_up`/`click`, `key_down`, `input_text` (viewport CSS pixels, layout `hits` topmost box, else `<body>`).
 - Crash isolation: runtime/context creation failure (e.g. `EngineConfig { js_heap_max: 1, .. }`) emits `Crashed { reason }`; HTML still renders without JS.
-- Session semantics: cookies (Set-Cookie/Cookie on main docs, scripts, fetch; HttpOnly hidden from `document.cookie`), fresh-only HTTP cache (`Cache-Control: max-age`/`Expires`; bypass+cookie rules), origin-scoped shared localStorage, per-view sessionStorage.
+- Session semantics: cookies (Set-Cookie/Cookie on main docs, scripts, `fetch` **and CSS/image subresources**; HttpOnly hidden from `document.cookie`), fresh-only HTTP cache (`Cache-Control: max-age`/`Expires`; bypass+cookie rules; `POST` never cached), origin-scoped shared localStorage, per-view sessionStorage. Web pages cannot load `file:` subresources (stylesheets/images) — the same origin gate scripts/`fetch` use.
+- **Newly finished this pass**: form `POST` (urlencoded body via `L.navigatePost`/`NavRequest::NavigatePost`/`SessionNet::post`); caret/selection editing on text-like inputs/textareas (`selectionStart`/`End`, `setSelectionRange`, `select`, `setRangeText`, Arrow/Home/End/Backspace/Delete/Enter-newline); subresource cookies + cache + `file:` block; and the native `ViewerModel`/Win32 viewer ported onto `Engine`/`View` (16 ms `WM_TIMER` → `advance_time`, keyboard/text input).
 
-Known M4 limitations / not done yet:
+Known M4 limitations / not done yet (documented M5 work):
 - Loads and `fetch` are synchronous; no event-loop thread and no OS-level wakeup/callback; shell drives `advance_time`. `stop()` is effectively a no-op returning `false`.
-- Subresource stylesheets and images fetched by layout do not yet send session cookies or use the session HTTP cache (main documents, scripts and `fetch` do). Cache per-entry cap reuses `script_size_max`.
-- `POST` is submitted as a query string (`GET`); no file uploads, `<select multiple>`, caret/selection movement (typing appends, Backspace deletes last char), IME composition events or clipboard APIs.
+- No `pending_timers` API; the shell (and the native Win32 viewer, which uses a fixed 16 ms timer) chooses its `advance_time` cadence.
+- No file uploads, no `<select multiple>` value lists, no IME composition events or clipboard APIs.
 - `window.open`, downloads, permission prompts and `beforeunload` dialogs are not implemented.
-- No `pending_timers` API; shell chooses its `advance_time` cadence.
 - Crash isolation is JS-level only (no `catch_unwind` around Rust panics, no per-view process/thread). All views share one OS process; `Rc<RefCell>` and in-memory session state are the blockers for per-view sandbox processes (see `docs/shell-integration.md`).
 - No device-pixel/DPR buffers (CSS pixels only).
-- `viewer_win32` / `ViewerModel` have not been ported onto `Engine`/`View`; CLI/one-shot `render_*` remain on the existing pipeline.
 - Local Windows build without MSVC linker is not possible in this workspace; all Rust compile/test verification is via GitHub Actions.
 
 ## 8) Constraints / gotchas
@@ -140,16 +139,16 @@ Known M4 limitations / not done yet:
 - `tests/engine.rs` — render smoke tests (dimensions, png header, title/text, links, image decode).
 - `tests/css.rs` — CSS parsing/cascade/layout/paint behavior.
 - `tests/js.rs` — M3 JS/runtime/DOM/events/storage/fetch/timers tests + M4 security/time-limit tests + `tests/pages/js.html`.
-- `tests/session.rs` — **M4 integration tests** using a local `TcpListener` test server: engine/session/view lifecycle and events, favicon/status, error pages and local paths, history/back/forward/reload/truncation, restore_history/discard/restore/memory, load_html/bounds/capture/snapshot/rendered, scroll clamping, timers/freeze/timer cap/timer-driven navigation, crash isolation, clicks/preventDefault/link navigation, checkbox/label/select, text input/Tab/Enter/form GET submission, contenteditable/unsaved flag, mouse/focus events, cookies/HttpOnly/fetch, HTTP cache/reload/cookie bypass, storage origin scoping.
-- `tests/viewer.rs` — viewer model behavior (history/scroll/resize/click/restore).
+- `tests/session.rs` — **M4 integration tests** using a local `TcpListener` test server (now parses `method` + request `body`): engine/session/view lifecycle and events, favicon/status, error pages and local paths, history/back/forward/reload/truncation, restore_history/discard/restore/memory, load_html/bounds/capture/snapshot/rendered, scroll clamping, timers/freeze/timer cap/timer-driven navigation, crash isolation, clicks/preventDefault/link navigation, checkbox/label/select, text input/Tab/Enter/form GET submission, contenteditable/unsaved flag, mouse/focus events, cookies/HttpOnly/fetch, HTTP cache/reload/cookie bypass, storage origin scoping, **plus new: subresource (CSS/image) session cookies + cache, web-page `file:` subresource block, and form `POST` submission (urlencoded body, cookies, not cached)**.
+- `tests/viewer.rs` — viewer model behavior, now on `Engine`/`View` (history/scroll/resize/click/restore; live frame via `view.rendered()`).
 - `tests/pages/` — HTML fixtures (`simple`, `article`, `css`, `image`, `formatting`, `edge`, `js` + assets).
 
 ## 10) Suggested next steps
 
 1. Review and merge `m4-engine-api` into `main` (CI push run on `main` then verifies it there).
-2. Port `ViewerModel` / `viewer_win32` onto `Engine`/`Session`/`View` (tabs, address bar, using events + capture/snapshot + input).
-3. Address M4 gaps as needed: async load/wakeup, subresource cookies/cache, POST/forms completeness, downloads/window.open, process isolation design.
+2. **Done**: ported `ViewerModel` / `viewer_win32` onto `Engine`/`Session`/`View`; finished subresource cookies/cache + `file:` block; form `POST`; caret/selection editing. Remaining M4 gaps: async load/wakeup, `stop()` semantics, downloads/`window.open`, process isolation design (documented as M5).
+3. Polish: multi-tab/address-bar viewer shell on top of the ported `ViewerModel`; a `pending_timers` query so the shell can drive `advance_time` without a fixed cadence.
 4. Then M5 (ad/tracker filter engine) / M6 (MV3 extensions) / M7 (viewer/devtools polish).
 
 ---
-*Updated 2026-12-25 after CI run `51723108169` on branch `m4-engine-api` (code commit `6a8df05`); verify against `git log` / CI for authoritative state.*
+*Updated 2026-12-25 — M4 gap-closing pass on branch `m4-engine-api`: native viewer ported onto `Engine`/`View`, subresource session cookies/cache + `file:` block, form `POST`, caret/selection editing. Previous milestone state: CI run `51723884507` on commit `548df30`. Verify against `git log` / CI for the authoritative commit.*

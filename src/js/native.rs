@@ -21,7 +21,15 @@ const FETCH_MAX_BYTES: usize = 2 * 1024 * 1024;
 /// submission). Applied by the session layer after the current callback.
 #[derive(Clone, Debug, PartialEq)]
 pub enum NavRequest {
-    Navigate { url: String, replace: bool },
+    Navigate {
+        url: String,
+        replace: bool,
+    },
+    /// Form POST: navigate with an `application/x-www-form-urlencoded` body.
+    NavigatePost {
+        url: String,
+        body: String,
+    },
     Reload,
     Back,
     Forward,
@@ -1099,6 +1107,17 @@ pub fn install<'js>(ctx: &Ctx<'js>, state: &Rc<RefCell<JsState>>) -> rquickjs::R
                 st.borrow_mut()
                     .nav_requests
                     .push(NavRequest::Navigate { url: raw, replace });
+            })?,
+        )?;
+    }
+    {
+        let st = state.clone();
+        lean.set(
+            "navigatePost",
+            Function::new(ctx.clone(), move |raw: String, body: String| {
+                st.borrow_mut()
+                    .nav_requests
+                    .push(NavRequest::NavigatePost { url: raw, body });
             })?,
         )?;
     }

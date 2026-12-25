@@ -14,10 +14,10 @@ use std::rc::Rc;
 use markup5ever_rcdom::Handle;
 use url::Url;
 
-use crate::cache::HttpCache;
+use crate::cache::{HttpCache, SessionNet};
 use crate::cookies::CookieJar;
 use crate::dom::Document;
-use crate::engine::{render_document, RenderMeta, Rendered};
+use crate::engine::{render_document_with_session, RenderMeta, Rendered};
 use crate::js::{start_document, JsOptions, JsRuntime, NavRequest, RuntimeHooks, ScriptOutput};
 use crate::paint::{Canvas, Color};
 
@@ -307,6 +307,9 @@ struct ViewInner {
     config: EngineConfig,
     cookie_jar: Rc<RefCell<CookieJar>>,
     http_cache: Rc<RefCell<HttpCache>>,
+    /// Shared session cookie/cache network helper for documents, scripts,
+    /// `fetch()` and subresources (stylesheets, images).
+    net: SessionNet,
     storage: OriginStorage,
     queue: Rc<RefCell<VecDeque<EngineEvent>>>,
     bounds: (f32, f32, f32, f32),
@@ -434,50 +437,12 @@ fn compute_favicon(doc: &Document, base: Option<&Url>) -> String {
 /// Fetch an `http(s)` main document with the session's cookies and fresh-only
 /// cache. `bypass_cache` is used by `reload()` (and still refreshes the cache).
 fn fetch_main(
-    cookie_jar: &Rc<RefCell<CookieJar>>,
-    http_cache: &Rc<RefCell<HttpCache>>,
+    net: &SessionNet,
     url: &Url,
     max_bytes: usize,
     bypass_cache: bool,
 ) -> Result<(u16, Url, Vec<u8>), String> {
-    let max_bytes = max_bytes.max(1);
-    let cookie_hdr = cookie_jar.borrow().header_for(url, true);
-    let sent_cookie = !cookie_hdr.is_empty();
-    if !bypass_cache && !sent_cookie {
-        if let Some(hit) = http_cache.borrow().lookup(url) {
-            let mut body = hit.body;
-            if body.len() > max_bytes {
-                body.truncate(max_bytes);
-            }
-            return Ok((hit.status, hit.final_url, body));
-        }
-    }
-    let extra: Vec<(&str, &str)> = if sent_cookie {
-        vec![("Cookie", cookie_hdr.as_str())]
-    } else {
-        Vec::new()
-    };
-    let result = crate::net::fetch_with_headers(url, max_bytes, &extra)?;
-    let mut set_cookie = false;
-    {
-        let mut jar = cookie_jar.borrow_mut();
-        for (name, value) in &result.headers {
-            if name.eq_ignore_ascii_case("set-cookie") {
-                jar.store(&result.final_url, value);
-                set_cookie = true;
-            }
-        }
-    }
-    {
-        let lower_headers: Vec<String> = result
-            .headers
-            .iter()
-            .map(|(k, v)| format!("{k}: {v}"))
-            .collect();
-        http_cache
-            .borrow_mut()
-            .store(url, &result, &lower_headers, sent_cookie, set_cookie);
-    }
+    let result = net.fetch(url, max_bytes.max(1), bypass_cache)?;
     Ok((result.status, result.final_url, result.body))
 }
 
@@ -557,6 +522,7 @@ impl ViewInner {
             config: session.config.clone(),
             cookie_jar: session.cookie_jar.clone(),
             http_cache: session.http_cache.clone(),
+            net: SessionNet::new(session.cookie_jar.clone(), session.http_cache.clone()),
             storage: session.storage.clone(),
             queue: session.queue.clone(),
             bounds: (0.0, 0.0, width as f32, height as f32),
@@ -687,7 +653,14 @@ impl ViewInner {
             Some(d) => d,
             None => return Err("no document".to_string()),
         };
-        render_document(doc, width, height, scroll_y, self.render_meta(final_url))
+        render_document_with_session(
+            doc,
+            width,
+            height,
+            scroll_y,
+            self.render_meta(final_url),
+            Some(&self.net),
+        )
     }
 
     /// Re-layout and repaint the live document at the current viewport and
@@ -830,6 +803,13 @@ impl ViewInner {
                     None => self.load_invalid_target(raw, mode),
                 }
             }
+            NavRequest::NavigatePost { url, body } => {
+                let raw = url.trim();
+                match self.resolve_nav_url(raw) {
+                    Some(u) => self.load_post_url(u, body.into_bytes(), LoadMode::Push, true),
+                    None => self.load_invalid_target(raw, LoadMode::Push),
+                }
+            }
             NavRequest::Reload => {
                 let _ = self.reload_inner();
             }
@@ -930,13 +910,7 @@ impl ViewInner {
         self.emit_loading(LoadingState::Started);
         let max_doc = self.config.doc_size_max.max(1);
         let outcome: Result<(u16, Url, Vec<u8>), String> = match url.scheme() {
-            "http" | "https" => fetch_main(
-                &self.cookie_jar,
-                &self.http_cache,
-                &url,
-                max_doc,
-                bypass_cache,
-            ),
+            "http" | "https" => fetch_main(&self.net, &url, max_doc, bypass_cache),
             "file" => {
                 let path = url
                     .to_file_path()
@@ -954,6 +928,33 @@ impl ViewInner {
                     Err(e) => Err(e),
                 }
             }
+            other => Err(format!("unsupported scheme: {other}")),
+        };
+        match outcome {
+            Ok((status, final_url, body)) => {
+                let display = final_url.to_string();
+                self.commit_loaded(status, Some(final_url), display, body, mode, reset_scroll);
+            }
+            Err(e) => {
+                let html = error_page_html(&format!("Could not load {url}: {e}"));
+                let display = url.to_string();
+                self.commit_loaded(0, Some(url), display, html.into_bytes(), mode, reset_scroll);
+            }
+        }
+    }
+
+    /// Submit an `application/x-www-form-urlencoded` POST and commit the
+    /// response (or an error page). Cookies are sent/stored via the session;
+    /// POST responses bypass the HTTP cache.
+    fn load_post_url(&mut self, url: Url, body: Vec<u8>, mode: LoadMode, reset_scroll: bool) {
+        self.emit_loading(LoadingState::Started);
+        let max_doc = self.config.doc_size_max.max(1);
+        let outcome: Result<(u16, Url, Vec<u8>), String> = match url.scheme() {
+            "http" | "https" => self
+                .net
+                .post(&url, max_doc, "application/x-www-form-urlencoded", &body)
+                .map(|result| (result.status, result.final_url, result.body)),
+            "file" => Err("POST is not supported for file: URLs".to_string()),
             other => Err(format!("unsupported scheme: {other}")),
         };
         match outcome {

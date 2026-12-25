@@ -12,6 +12,7 @@ use std::sync::Arc;
 use markup5ever_rcdom::{Handle, NodeData};
 use url::Url;
 
+use crate::cache::SessionNet;
 use crate::dom::{self, Document};
 use crate::net;
 use crate::paint::{Color, DecodedImage};
@@ -84,6 +85,7 @@ struct Ctx<'a> {
     fonts: &'a Fonts,
     engine: &'a StyleEngine,
     base_url: Option<Url>,
+    session: Option<&'a SessionNet>,
     images: HashMap<String, Option<Arc<DecodedImage>>>,
 }
 
@@ -94,12 +96,25 @@ pub fn layout_document(
     viewport_height: f32,
     fonts: &Fonts,
 ) -> LayoutResult {
+    layout_document_with_session(doc, viewport_width, viewport_height, fonts, None)
+}
+
+/// Like [`layout_document`], fetching external stylesheets and images through
+/// the session's cookie jar / HTTP cache when `session` is provided.
+pub fn layout_document_with_session(
+    doc: &Document,
+    viewport_width: f32,
+    viewport_height: f32,
+    fonts: &Fonts,
+    session: Option<&SessionNet>,
+) -> LayoutResult {
     let vw = viewport_width.max(1.0);
-    let engine = StyleEngine::collect(doc, vw, viewport_height.max(1.0));
+    let engine = StyleEngine::collect_with_session(doc, vw, viewport_height.max(1.0), session);
     let mut ctx = Ctx {
         fonts,
         engine: &engine,
         base_url: doc.url.clone(),
+        session,
         images: HashMap::new(),
     };
     let mut out = LayoutResult {
@@ -510,19 +525,16 @@ fn collect_image(
         Some(u) => u,
         None => return,
     };
-    // Origin gating: a page with a web (http/https) base URL may not pull
-    // local files into the render. Record the cache key as a load failure
-    // (`None`) and skip, matching the way a failed load is cached.
-    if url.scheme() == "file" && !net::file_scheme_allowed(ctx.base_url.as_ref()) {
-        ctx.images.insert(url.to_string(), None);
-        return;
-    }
+    // Origin gating + session cookies/cache are handled by `load_resource`:
+    // an http/https page may not pull file: images into the render, and
+    // failures are cached as `None` in the per-layout image map.
     let key = url.to_string();
     if !ctx.images.contains_key(&key) {
-        let decoded = net::load(&url, 16 * 1024 * 1024)
-            .ok()
-            .and_then(|bytes| DecodedImage::decode(&bytes))
-            .map(Arc::new);
+        let decoded =
+            net::load_resource(ctx.session, &url, 16 * 1024 * 1024, ctx.base_url.as_ref())
+                .ok()
+                .and_then(|bytes| DecodedImage::decode(&bytes))
+                .map(Arc::new);
         ctx.images.insert(key.clone(), decoded);
     }
     let image = match ctx.images.get(&key).and_then(|entry| entry.clone()) {

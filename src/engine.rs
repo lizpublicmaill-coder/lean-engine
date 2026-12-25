@@ -4,8 +4,9 @@ use std::path::Path;
 
 use url::Url;
 
+use crate::cache::SessionNet;
 use crate::dom::Document;
-use crate::layout::{layout_document, DisplayItem, LayoutResult, LinkRect};
+use crate::layout::{layout_document_with_session, DisplayItem, LayoutResult, LinkRect};
 use crate::net;
 use crate::paint::{self, Canvas, Color, GlyphCache};
 use crate::text::Fonts;
@@ -78,13 +79,26 @@ pub(crate) fn render_document(
     scroll_y: f32,
     meta: RenderMeta,
 ) -> Result<(Rendered, LayoutResult), String> {
+    render_document_with_session(doc, width, height, scroll_y, meta, None)
+}
+
+/// Like [`render_document`], but resolves external stylesheets and images
+/// through the session's cookie jar and HTTP cache when `session` is given.
+pub(crate) fn render_document_with_session(
+    doc: &Document,
+    width: u32,
+    height: u32,
+    scroll_y: f32,
+    meta: RenderMeta,
+    session: Option<&SessionNet>,
+) -> Result<(Rendered, LayoutResult), String> {
     let width = width.clamp(1, 8192) as usize;
     let height = height.clamp(1, 8192) as usize;
     let title = doc.title();
     let text = doc.text_content();
 
     let fonts = Fonts::load();
-    let layout = layout_document(doc, width as f32, height as f32, &fonts);
+    let layout = layout_document_with_session(doc, width as f32, height as f32, &fonts, session);
 
     let mut canvas = Canvas::new(width, height, Color::WHITE);
     let mut cache = GlyphCache::new();

@@ -9,6 +9,7 @@
 
 use markup5ever_rcdom::{Handle, NodeData};
 
+use crate::cache::SessionNet;
 use crate::colors::parse_color;
 use crate::css::{self, Declaration, Stylesheet};
 use crate::dom::{self, Document};
@@ -80,8 +81,19 @@ fn roman(mut n: usize) -> String {
         return n.to_string();
     }
     let table: &[(usize, &str)] = &[
-        (1000, "M"), (900, "CM"), (500, "D"), (400, "CD"), (100, "C"), (90, "XC"),
-        (50, "L"), (40, "XL"), (10, "X"), (9, "IX"), (5, "V"), (4, "IV"), (1, "I"),
+        (1000, "M"),
+        (900, "CM"),
+        (500, "D"),
+        (400, "CD"),
+        (100, "C"),
+        (90, "XC"),
+        (50, "L"),
+        (40, "XL"),
+        (10, "X"),
+        (9, "IX"),
+        (5, "V"),
+        (4, "IV"),
+        (1, "I"),
     ];
     let mut out = String::new();
     for (v, sym) in table {
@@ -195,15 +207,55 @@ impl Style {
 }
 
 const BLOCK_TAGS: &[&str] = &[
-    "html", "body", "div", "p", "section", "article", "header", "footer", "main", "nav", "aside", "form", "fieldset",
-    "figure", "figcaption", "address", "details", "summary", "dl", "dt", "dd", "ul", "ol", "li", "blockquote", "pre",
-    "hr", "table", "thead", "tbody", "tfoot", "tr", "caption", "center", "h1", "h2", "h3", "h4", "h5", "h6", "search",
-    "menu", "dialog", "legend",
+    "html",
+    "body",
+    "div",
+    "p",
+    "section",
+    "article",
+    "header",
+    "footer",
+    "main",
+    "nav",
+    "aside",
+    "form",
+    "fieldset",
+    "figure",
+    "figcaption",
+    "address",
+    "details",
+    "summary",
+    "dl",
+    "dt",
+    "dd",
+    "ul",
+    "ol",
+    "li",
+    "blockquote",
+    "pre",
+    "hr",
+    "table",
+    "thead",
+    "tbody",
+    "tfoot",
+    "tr",
+    "caption",
+    "center",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "search",
+    "menu",
+    "dialog",
+    "legend",
 ];
 
 const HIDDEN_TAGS: &[&str] = &[
-    "head", "script", "style", "title", "meta", "link", "noscript", "template", "base", "param", "source", "track",
-    "area", "map",
+    "head", "script", "style", "title", "meta", "link", "noscript", "template", "base", "param",
+    "source", "track", "area", "map",
 ];
 
 /// User-agent defaults, expressed as code. These are the starting point that
@@ -401,7 +453,9 @@ fn ua_style(node: &Handle, parent: &Style) -> Style {
             s.display = Display::InlineBlock;
         }
         "input" => {
-            let kind = dom::attr(node, "type").unwrap_or_default().to_ascii_lowercase();
+            let kind = dom::attr(node, "type")
+                .unwrap_or_default()
+                .to_ascii_lowercase();
             match kind.as_str() {
                 "hidden" => {
                     s.display = Display::None;
@@ -457,8 +511,19 @@ impl StyleEngine {
     /// document order. Network failures are ignored (the page still renders
     /// with whatever else is available).
     pub fn collect(doc: &Document, viewport_w: f32, viewport_h: f32) -> StyleEngine {
+        Self::collect_with_session(doc, viewport_w, viewport_h, None)
+    }
+
+    /// Like [`StyleEngine::collect`], using the session's cookies and HTTP
+    /// cache for external stylesheets when `session` is provided.
+    pub fn collect_with_session(
+        doc: &Document,
+        viewport_w: f32,
+        viewport_h: f32,
+        session: Option<&SessionNet>,
+    ) -> StyleEngine {
         let mut sheets = Vec::new();
-        collect_sheets(&doc.dom.document, doc.url.as_ref(), &mut sheets);
+        collect_sheets(&doc.dom.document, doc.url.as_ref(), session, &mut sheets);
         StyleEngine {
             sheets,
             viewport_w,
@@ -475,7 +540,12 @@ impl StyleEngine {
     }
 }
 
-fn collect_sheets(node: &Handle, base: Option<&url::Url>, out: &mut Vec<Stylesheet>) {
+fn collect_sheets(
+    node: &Handle,
+    base: Option<&url::Url>,
+    session: Option<&SessionNet>,
+    out: &mut Vec<Stylesheet>,
+) {
     if let NodeData::Element { name, .. } = &node.data {
         let tag: &str = name.local.as_ref();
         match tag {
@@ -491,14 +561,19 @@ fn collect_sheets(node: &Handle, base: Option<&url::Url>, out: &mut Vec<Styleshe
                 return;
             }
             "link" => {
-                let rel = dom::attr(node, "rel").unwrap_or_default().to_ascii_lowercase();
+                let rel = dom::attr(node, "rel")
+                    .unwrap_or_default()
+                    .to_ascii_lowercase();
                 let is_stylesheet = rel.split_whitespace().any(|r| r == "stylesheet");
-                if is_stylesheet && dom::attr(node, "disabled").is_none() && media_attr_allows(node) {
+                if is_stylesheet && dom::attr(node, "disabled").is_none() && media_attr_allows(node)
+                {
                     if let (Some(href), Some(base)) = (dom::attr(node, "href"), base) {
                         let href = href.trim();
                         if !href.is_empty() && !href.to_ascii_lowercase().starts_with("data:") {
                             if let Ok(url) = base.join(href) {
-                                if let Ok(bytes) = net::load(&url, MAX_STYLESHEET_BYTES) {
+                                if let Ok(bytes) =
+                                    net::load_resource(session, &url, MAX_STYLESHEET_BYTES, base)
+                                {
                                     let text = String::from_utf8_lossy(&bytes);
                                     let sheet = css::parse_stylesheet(&text);
                                     if !sheet.rules.is_empty() {
@@ -517,7 +592,7 @@ fn collect_sheets(node: &Handle, base: Option<&url::Url>, out: &mut Vec<Styleshe
     }
     let children: Vec<Handle> = node.children.borrow().iter().cloned().collect();
     for child in children {
-        collect_sheets(&child, base, out);
+        collect_sheets(&child, base, session, out);
     }
 }
 
@@ -543,7 +618,12 @@ fn media_attr_allows(node: &Handle) -> bool {
                         let feats_ok = c.features.iter().all(|f| {
                             !matches!(
                                 f.name.as_str(),
-                                "min-width" | "max-width" | "width" | "min-height" | "max-height" | "height"
+                                "min-width"
+                                    | "max-width"
+                                    | "width"
+                                    | "min-height"
+                                    | "max-height"
+                                    | "height"
                             ) && f.matches(1280.0, 800.0)
                         });
                         let r = type_ok && feats_ok;
@@ -723,10 +803,26 @@ fn box_values(vals: &[f32]) -> Option<[f32; 4]> {
 }
 
 fn is_mono_family(family: &str) -> bool {
-    let f = family.to_ascii_lowercase().replace('"', " ").replace('\'', " ");
+    let f = family
+        .to_ascii_lowercase()
+        .replace('"', " ")
+        .replace('\'', " ");
     const MONO: &[&str] = &[
-        "monospace", "courier", "consolas", "monaco", "menlo", "lucida console", "ui-monospace", "source code",
-        "fira code", "dejavu sans mono", "liberation mono", "cascadia", "andale mono", "fixedsys", "terminal",
+        "monospace",
+        "courier",
+        "consolas",
+        "monaco",
+        "menlo",
+        "lucida console",
+        "ui-monospace",
+        "source code",
+        "fira code",
+        "dejavu sans mono",
+        "liberation mono",
+        "cascadia",
+        "andale mono",
+        "fixedsys",
+        "terminal",
     ];
     MONO.iter().any(|m| f.contains(m))
 }
@@ -798,14 +894,20 @@ fn apply_border(style: &mut Style, value: &str, sides: [bool; 4]) {
             _ => {
                 if let Some(c) = parse_color(tok) {
                     color = Some(c);
-                } else if let Some(w) = parse_length(tok, style.font_size, style.root_font_size, 0.0) {
+                } else if let Some(w) =
+                    parse_length(tok, style.font_size, style.root_font_size, 0.0)
+                {
                     width = Some(w.max(0.0));
                 }
             }
         }
     }
     // Border style defaults to `none`, so a width without a style draws nothing.
-    let w = if none || !style_seen { 0.0 } else { width.unwrap_or(3.0) };
+    let w = if none || !style_seen {
+        0.0
+    } else {
+        width.unwrap_or(3.0)
+    };
     if sides[0] {
         style.border_top = w;
     }
@@ -861,9 +963,12 @@ fn apply_declaration(style: &mut Style, parent: &Style, name: &str, value: &str,
         "display" => {
             style.display = match lower.as_str() {
                 "none" => Display::None,
-                "block" | "flex" | "grid" | "table" | "table-row" | "table-row-group" | "table-header-group"
-                | "table-footer-group" | "table-caption" | "list-item" | "flow-root" => Display::Block,
-                "inline-block" | "inline-flex" | "inline-grid" | "table-cell" | "inline-table" => Display::InlineBlock,
+                "block" | "flex" | "grid" | "table" | "table-row" | "table-row-group"
+                | "table-header-group" | "table-footer-group" | "table-caption" | "list-item"
+                | "flow-root" => Display::Block,
+                "inline-block" | "inline-flex" | "inline-grid" | "table-cell" | "inline-table" => {
+                    Display::InlineBlock
+                }
                 "inline" | "contents" => Display::Inline,
                 _ => style.display,
             };
@@ -917,7 +1022,11 @@ fn apply_declaration(style: &mut Style, parent: &Style, name: &str, value: &str,
             _ => {}
         },
         "font-family" => {
-            style.mono = if lower == "inherit" { parent.mono } else { is_mono_family(v) };
+            style.mono = if lower == "inherit" {
+                parent.mono
+            } else {
+                is_mono_family(v)
+            };
         }
         "font" => {
             if lower == "inherit" {
@@ -935,15 +1044,19 @@ fn apply_declaration(style: &mut Style, parent: &Style, name: &str, value: &str,
                         "normal" | "small-caps" => {}
                         "bold" | "bolder" => style.bold = true,
                         "lighter" => style.bold = false,
-                        "xx-small" | "x-small" | "small" | "medium" | "large" | "x-large" | "xx-large"
-                        | "smaller" | "larger" => apply_font_size(style, parent, &t),
+                        "xx-small" | "x-small" | "small" | "medium" | "large" | "x-large"
+                        | "xx-large" | "smaller" | "larger" => apply_font_size(style, parent, &t),
                         _ => {
-                            if let Some(n) = t.parse::<f32>().ok().filter(|n| (1.0..=1000.0).contains(n)) {
+                            if let Some(n) =
+                                t.parse::<f32>().ok().filter(|n| (1.0..=1000.0).contains(n))
+                            {
                                 style.bold = n >= 600.0;
                                 continue;
                             }
                             let size_part = t.split('/').next().unwrap_or("");
-                            if let Some(sz) = parse_length(size_part, parent.font_size, rem, parent.font_size) {
+                            if let Some(sz) =
+                                parse_length(size_part, parent.font_size, rem, parent.font_size)
+                            {
                                 if sz > 0.0 {
                                     style.font_size = sz.clamp(1.0, 512.0);
                                 }
@@ -970,7 +1083,10 @@ fn apply_declaration(style: &mut Style, parent: &Style, name: &str, value: &str,
         "text-decoration" | "text-decoration-line" => {
             if lower == "inherit" {
                 style.underline = parent.underline;
-            } else if v.split_whitespace().any(|t| t.eq_ignore_ascii_case("underline")) {
+            } else if v
+                .split_whitespace()
+                .any(|t| t.eq_ignore_ascii_case("underline"))
+            {
                 style.underline = true;
             } else if v.split_whitespace().any(|t| t.eq_ignore_ascii_case("none")) {
                 style.underline = false;
@@ -1035,14 +1151,78 @@ fn apply_declaration(style: &mut Style, parent: &Style, name: &str, value: &str,
                 }
             }
         }
-        "margin-top" => style.margin_top = if lower == "inherit" { parent.margin_top } else if let Some(n) = len(v, cb_width) { n } else { style.margin_top },
-        "margin-right" => style.margin_right = if lower == "inherit" { parent.margin_right } else if let Some(n) = len(v, cb_width) { n } else { style.margin_right },
-        "margin-bottom" => style.margin_bottom = if lower == "inherit" { parent.margin_bottom } else if let Some(n) = len(v, cb_width) { n } else { style.margin_bottom },
-        "margin-left" => style.margin_left = if lower == "inherit" { parent.margin_left } else if let Some(n) = len(v, cb_width) { n } else { style.margin_left },
-        "padding-top" => style.padding_top = if lower == "inherit" { parent.padding_top } else if let Some(n) = len(v, cb_width) { n.max(0.0) } else { style.padding_top },
-        "padding-right" => style.padding_right = if lower == "inherit" { parent.padding_right } else if let Some(n) = len(v, cb_width) { n.max(0.0) } else { style.padding_right },
-        "padding-bottom" => style.padding_bottom = if lower == "inherit" { parent.padding_bottom } else if let Some(n) = len(v, cb_width) { n.max(0.0) } else { style.padding_bottom },
-        "padding-left" => style.padding_left = if lower == "inherit" { parent.padding_left } else if let Some(n) = len(v, cb_width) { n.max(0.0) } else { style.padding_left },
+        "margin-top" => {
+            style.margin_top = if lower == "inherit" {
+                parent.margin_top
+            } else if let Some(n) = len(v, cb_width) {
+                n
+            } else {
+                style.margin_top
+            }
+        }
+        "margin-right" => {
+            style.margin_right = if lower == "inherit" {
+                parent.margin_right
+            } else if let Some(n) = len(v, cb_width) {
+                n
+            } else {
+                style.margin_right
+            }
+        }
+        "margin-bottom" => {
+            style.margin_bottom = if lower == "inherit" {
+                parent.margin_bottom
+            } else if let Some(n) = len(v, cb_width) {
+                n
+            } else {
+                style.margin_bottom
+            }
+        }
+        "margin-left" => {
+            style.margin_left = if lower == "inherit" {
+                parent.margin_left
+            } else if let Some(n) = len(v, cb_width) {
+                n
+            } else {
+                style.margin_left
+            }
+        }
+        "padding-top" => {
+            style.padding_top = if lower == "inherit" {
+                parent.padding_top
+            } else if let Some(n) = len(v, cb_width) {
+                n.max(0.0)
+            } else {
+                style.padding_top
+            }
+        }
+        "padding-right" => {
+            style.padding_right = if lower == "inherit" {
+                parent.padding_right
+            } else if let Some(n) = len(v, cb_width) {
+                n.max(0.0)
+            } else {
+                style.padding_right
+            }
+        }
+        "padding-bottom" => {
+            style.padding_bottom = if lower == "inherit" {
+                parent.padding_bottom
+            } else if let Some(n) = len(v, cb_width) {
+                n.max(0.0)
+            } else {
+                style.padding_bottom
+            }
+        }
+        "padding-left" => {
+            style.padding_left = if lower == "inherit" {
+                parent.padding_left
+            } else if let Some(n) = len(v, cb_width) {
+                n.max(0.0)
+            } else {
+                style.padding_left
+            }
+        }
         "border" => apply_border(style, v, [true, true, true, true]),
         "border-top" => apply_border(style, v, [true, false, false, false]),
         "border-right" => apply_border(style, v, [false, true, false, false]),
@@ -1071,23 +1251,38 @@ fn apply_declaration(style: &mut Style, parent: &Style, name: &str, value: &str,
                 let l = t.to_ascii_lowercase();
                 vals.push(match l.as_str() {
                     "none" | "hidden" => 0.0,
-                    "solid" | "dashed" | "dotted" | "double" | "groove" | "ridge" | "inset" | "outset" => -1.0,
+                    "solid" | "dashed" | "dotted" | "double" | "groove" | "ridge" | "inset"
+                    | "outset" => -1.0,
                     _ => return,
                 });
             }
             if let Some([t, r, b, l]) = box_values(&vals) {
-                if t >= 0.0 { style.border_top = 0.0; }
-                if r >= 0.0 { style.border_right = 0.0; }
-                if b >= 0.0 { style.border_bottom = 0.0; }
-                if l >= 0.0 { style.border_left = 0.0; }
+                if t >= 0.0 {
+                    style.border_top = 0.0;
+                }
+                if r >= 0.0 {
+                    style.border_right = 0.0;
+                }
+                if b >= 0.0 {
+                    style.border_bottom = 0.0;
+                }
+                if l >= 0.0 {
+                    style.border_left = 0.0;
+                }
             }
         }
-        "border-color" | "border-top-color" | "border-right-color" | "border-bottom-color" | "border-left-color" => {
+        "border-color"
+        | "border-top-color"
+        | "border-right-color"
+        | "border-bottom-color"
+        | "border-left-color" => {
             if lower == "inherit" {
                 style.border_color = parent.border_color;
             } else if lower == "currentcolor" {
                 style.border_color = style.color;
-            } else if let Some(c) = parse_color(v).or_else(|| parse_color(v.split_whitespace().next().unwrap_or(""))) {
+            } else if let Some(c) =
+                parse_color(v).or_else(|| parse_color(v.split_whitespace().next().unwrap_or("")))
+            {
                 style.border_color = c;
             }
         }

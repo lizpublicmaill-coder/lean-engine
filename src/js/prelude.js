@@ -1168,6 +1168,7 @@
       const curBool = cur === 'checkbox' || cur === 'radio';
       const newBool = t === 'checkbox' || t === 'radio';
       if (curBool !== newBool) controlState.clear(this._id, 'value');
+      resetSelectionState(this._id);
     }
     get name() {
       const v = L.getAttribute(this._id, 'name');
@@ -1177,8 +1178,8 @@
     get value() { return controlValue(this); }
     set value(v) {
       const s = String(v == null ? '' : v);
-      if (this.value === s) return;
-      controlState.set(this._id, 'value', s);
+      if (this.value !== s) controlState.set(this._id, 'value', s);
+      resetSelectionState(this._id);
     }
     get checked() {
       if (this.type !== 'checkbox' && this.type !== 'radio') return false;
@@ -1217,8 +1218,13 @@
       return v == null ? '' : String(v);
     }
     set autocomplete(v) { this.setAttribute('autocomplete', String(v == null ? '' : v)); }
-    select() { /* selection not implemented in M4 */ }
-    setRangeText() { /* not implemented in M4 */ }
+    get selectionStart() { return getSelectionStartOf(this._id); }
+    set selectionStart(v) { setSelectionStartOf(this._id, v); }
+    get selectionEnd() { return getSelectionEndOf(this._id); }
+    set selectionEnd(v) { setSelectionEndOf(this._id, v); }
+    select() { selectAllTextOf(this._id); }
+    setSelectionRange(start, end, direction) { setSelectionRangeOf(this._id, start, end, direction); }
+    setRangeText(replacement, start, end, selectionMode) { setRangeTextOf(this._id, arguments); }
   }
 
   function uncheckRadios(name, exceptId) {
@@ -1246,8 +1252,8 @@
     get value() { return controlValue(this); }
     set value(v) {
       const s = String(v == null ? '' : v);
-      if (this.value === s) return;
-      controlState.set(this._id, 'value', s);
+      if (this.value !== s) controlState.set(this._id, 'value', s);
+      resetSelectionState(this._id);
     }
     get rows() {
       const v = L.getAttribute(this._id, 'rows');
@@ -1263,7 +1269,13 @@
       const fid = L.closest(this._id, 'form');
       return fid ? __wrap(fid) : null;
     }
-    select() { /* selection not implemented in M4 */ }
+    get selectionStart() { return getSelectionStartOf(this._id); }
+    set selectionStart(v) { setSelectionStartOf(this._id, v); }
+    get selectionEnd() { return getSelectionEndOf(this._id); }
+    set selectionEnd(v) { setSelectionEndOf(this._id, v); }
+    select() { selectAllTextOf(this._id); }
+    setSelectionRange(start, end, direction) { setSelectionRangeOf(this._id, start, end, direction); }
+    setRangeText(replacement, start, end, selectionMode) { setRangeTextOf(this._id, arguments); }
   }
 
   class HTMLOptionElement extends HTMLElement {
@@ -1506,6 +1518,7 @@
         controlState.clear(el._id, 'value');
         controlState.clear(el._id, 'checked');
         controlState.clear(el._id, 'selectedIndex');
+        resetSelectionState(el._id);
       }
     }
   }
@@ -1643,7 +1656,8 @@
       const rest = m[2];
       let p;
       if (rest.indexOf('//') === 0) {
-        p = parseURLParts(scheme + '//' + rest);
+        // `rest` already carries the authority (`//host/path`); parse it as-is.
+        p = parseURLParts(scheme + rest);
       } else {
         p = {
           protocol: scheme, host: '', hostname: '', port: '',
@@ -1675,9 +1689,15 @@
       }
       return composeParts(b.protocol, host, port, normalizePath(path), b.search, '');
     }
-    // Absolute path: /p/q
+    // Absolute path: /p/q. The path replaces the base's path, and the query and
+    // fragment come from the reference itself (not inherited from the base).
     if (r.indexOf('/') === 0) {
-      return composeParts(b.protocol, b.hostname, b.port, normalizePath(r), b.search, '');
+      let ap = r, aq = '', af = '';
+      const f1 = ap.indexOf('#');
+      if (f1 >= 0) { af = ap.slice(f1); ap = ap.slice(0, f1); }
+      const q1 = ap.indexOf('?');
+      if (q1 >= 0) { aq = ap.slice(q1); ap = ap.slice(0, q1); }
+      return composeParts(b.protocol, b.hostname, b.port, normalizePath(ap), aq, af);
     }
     // Fragment-only: #top
     if (r.indexOf('#') === 0) {
@@ -1958,21 +1978,261 @@
     return 0;
   }
 
-  function appendText(id, text) {
+  // ---- Caret / selection editing model (text-like <input> and <textarea>) ----
+  // Selection is persisted in controlState under 'selStart' / 'selEnd' /
+  // 'selAnchor' (anchor = fixed end of a shift-extended selection). When the
+  // keys are absent the selection is a collapsed caret at the end of the value.
+  function textControlValue(id) {
+    const el = __wrap(id);
+    if (!el) return '';
+    return controlValue(el);
+  }
+
+  function clampSelectionIndex(n, len) {
+    const i = parseInt(n, 10);
+    if (isNaN(i) || i < 0) return 0;
+    if (i > len) return len;
+    return i;
+  }
+
+  function resetSelectionState(id) {
+    controlState.clear(id, 'selStart');
+    controlState.clear(id, 'selEnd');
+    controlState.clear(id, 'selAnchor');
+  }
+
+  function setSelectionState(id, start, end, anchor) {
+    const len = textControlValue(id).length;
+    let s = clampSelectionIndex(start, len);
+    let e = clampSelectionIndex(end, len);
+    if (s > e) { const t = s; s = e; e = t; }
+    let a = anchor === undefined || anchor === null ? e : clampSelectionIndex(anchor, len);
+    if (a < s) a = s;
+    if (a > e) a = e;
+    controlState.set(id, 'selStart', s);
+    controlState.set(id, 'selEnd', e);
+    controlState.set(id, 'selAnchor', a);
+  }
+
+  function getSelectionState(id) {
+    const len = textControlValue(id).length;
+    const rawStart = controlState.get(id, 'selStart');
+    const rawEnd = controlState.get(id, 'selEnd');
+    const hasStart = rawStart !== undefined && rawStart !== null && rawStart !== '';
+    const hasEnd = rawEnd !== undefined && rawEnd !== null && rawEnd !== '';
+    let start = hasStart ? clampSelectionIndex(rawStart, len) : len;
+    let end = hasEnd ? clampSelectionIndex(rawEnd, len) : len;
+    if (start > end) { const t = start; start = end; end = t; }
+    const rawAnchor = controlState.get(id, 'selAnchor');
+    let anchor = (rawAnchor !== undefined && rawAnchor !== null && rawAnchor !== '')
+      ? clampSelectionIndex(rawAnchor, len) : null;
+    if (anchor !== null) {
+      if (anchor < start) anchor = start;
+      if (anchor > end) anchor = end;
+    }
+    let focus;
+    if (start === end) focus = start;
+    else if (anchor === start) focus = end;
+    else if (anchor === end) focus = start;
+    else focus = end;
+    if (anchor === null) anchor = focus;
+    return { start: start, end: end, anchor: anchor, focus: focus };
+  }
+
+  function getSelectionStartOf(id) { return getSelectionState(id).start; }
+  function getSelectionEndOf(id) { return getSelectionState(id).end; }
+
+  function setSelectionStartOf(id, v) {
+    const len = textControlValue(id).length;
+    const s = clampSelectionIndex(v, len);
+    const cur = getSelectionState(id);
+    let e = cur.end;
+    if (s > e) e = s;
+    setSelectionState(id, s, e, e);
+  }
+
+  function setSelectionEndOf(id, v) {
+    const len = textControlValue(id).length;
+    const e = clampSelectionIndex(v, len);
+    const cur = getSelectionState(id);
+    let s = cur.start;
+    if (e < s) s = e;
+    setSelectionState(id, s, e, e);
+  }
+
+  function setSelectionRangeOf(id, start, end, direction) {
+    const len = textControlValue(id).length;
+    let s = clampSelectionIndex(start === undefined || start === null ? 0 : start, len);
+    let e = end === undefined || end === null ? s : clampSelectionIndex(end, len);
+    if (s > e) { const t = s; s = e; e = t; }
+    const anchor = direction === 'backward' ? s : e;
+    setSelectionState(id, s, e, anchor);
+  }
+
+  function selectAllTextOf(id) {
+    const len = textControlValue(id).length;
+    setSelectionState(id, 0, len, len);
+  }
+
+  function setRangeTextOf(id, args) {
+    if (args.length < 1) {
+      throw new TypeError("Failed to execute 'setRangeText' on 'HTMLInputElement': 1 argument required, but only 0 present.");
+    }
+    const value = textControlValue(id);
+    const len = value.length;
+    const sel = getSelectionState(id);
+    const replacement = String(args[0] == null ? '' : args[0]);
+    let start, end, mode;
+    if (args.length < 2) {
+      start = sel.start; end = sel.end; mode = 'preserve';
+    } else if (args.length < 3) {
+      start = clampSelectionIndex(args[1], len); end = start; mode = 'preserve';
+    } else {
+      start = clampSelectionIndex(args[1], len);
+      end = clampSelectionIndex(args[2], len);
+      if (start > end) { const t = start; start = end; end = t; }
+      mode = args.length >= 4 ? String(args[3]) : 'preserve';
+    }
+    const next = value.slice(0, start) + replacement + value.slice(end);
+    controlState.set(id, 'value', next);
+    const newLen = next.length;
+    const insertEnd = Math.min(start + replacement.length, newLen);
+    if (mode === 'select') {
+      setSelectionState(id, start, insertEnd, insertEnd);
+    } else if (mode === 'default') {
+      setSelectionState(id, insertEnd, insertEnd, insertEnd);
+    } else {
+      const delta = replacement.length - (end - start);
+      let s = sel.start, e = sel.end;
+      if (s > end) s += delta; else if (s >= start) s = insertEnd;
+      if (e > end) e += delta; else if (e >= start) e = insertEnd;
+      s = clampSelectionIndex(s, newLen);
+      e = clampSelectionIndex(e, newLen);
+      if (s > e) { const t = s; s = e; e = t; }
+      setSelectionState(id, s, e, e);
+    }
+    if (typeof L.setDirty === 'function') L.setDirty(id);
+  }
+
+  function insertTextAtSelection(id, text) {
     const el = __wrap(id);
     if (!el) return;
-    const cur = controlValue(el);
-    controlState.set(id, 'value', cur + String(text));
+    const s = String(text == null ? '' : text);
+    const value = controlValue(el);
+    const sel = getSelectionState(id);
+    const next = value.slice(0, sel.start) + s + value.slice(sel.end);
+    controlState.set(id, 'value', next);
+    const caret = sel.start + s.length;
+    setSelectionState(id, caret, caret, caret);
     if (typeof L.setDirty === 'function') L.setDirty(id);
-    dispatchInput(__wrap(id), String(text), 'insertText');
+    dispatchInput(el, s, 'insertText');
+  }
+
+  function deleteBackwardAtSelection(id) {
+    const el = __wrap(id);
+    if (!el) return;
+    const value = controlValue(el);
+    const sel = getSelectionState(id);
+    let start = sel.start;
+    let end = sel.end;
+    if (start === end) {
+      if (start === 0) return;
+      start = start - 1;
+    }
+    const next = value.slice(0, start) + value.slice(end);
+    controlState.set(id, 'value', next);
+    setSelectionState(id, start, start, start);
+    if (typeof L.setDirty === 'function') L.setDirty(id);
+    dispatchInput(el, null, 'deleteContentBackward');
+  }
+
+  function deleteForwardAtSelection(id) {
+    const el = __wrap(id);
+    if (!el) return;
+    const value = controlValue(el);
+    const sel = getSelectionState(id);
+    let start = sel.start;
+    let end = sel.end;
+    if (start === end) {
+      if (end >= value.length) return;
+      end = end + 1;
+    }
+    const next = value.slice(0, start) + value.slice(end);
+    controlState.set(id, 'value', next);
+    setSelectionState(id, start, start, start);
+    if (typeof L.setDirty === 'function') L.setDirty(id);
+    dispatchInput(el, null, 'deleteContentForward');
+  }
+
+  function moveCaretTo(id, focus, extendSelection) {
+    const sel = getSelectionState(id);
+    if (extendSelection) {
+      setSelectionState(id, sel.anchor, focus, sel.anchor);
+    } else {
+      setSelectionState(id, focus, focus, focus);
+    }
+  }
+
+  function moveCaretHorizontal(id, delta, extendSelection) {
+    const len = textControlValue(id).length;
+    const sel = getSelectionState(id);
+    if (!extendSelection && sel.start !== sel.end) {
+      moveCaretTo(id, delta < 0 ? sel.start : sel.end, false);
+      return;
+    }
+    const from = extendSelection ? sel.focus : sel.start;
+    let next = from + delta;
+    if (next < 0) next = 0;
+    if (next > len) next = len;
+    moveCaretTo(id, next, extendSelection);
+  }
+
+  function textareaLineBounds(value, pos) {
+    const start = pos === 0 ? 0 : value.lastIndexOf('\n', pos - 1) + 1;
+    let end = value.indexOf('\n', pos);
+    if (end < 0) end = value.length;
+    return { start: start, end: end, col: pos - start };
+  }
+
+  function moveCaretVertical(id, up, extendSelection) {
+    const value = textControlValue(id);
+    const sel = getSelectionState(id);
+    if (!extendSelection && sel.start !== sel.end) {
+      moveCaretTo(id, up ? sel.start : sel.end, false);
+      return;
+    }
+    if (nodeTag(id) !== 'textarea') {
+      // Single-line input: ArrowUp behaves like Home, ArrowDown like End.
+      moveCaretTo(id, up ? 0 : value.length, extendSelection);
+      return;
+    }
+    const from = extendSelection ? sel.focus : sel.start;
+    const info = textareaLineBounds(value, from);
+    let target;
+    if (up) {
+      if (info.start === 0) {
+        target = 0;
+      } else {
+        const prevStart = info.start <= 1 ? 0 : value.lastIndexOf('\n', info.start - 2) + 1;
+        target = Math.min(prevStart + info.col, info.start - 1);
+      }
+    } else if (info.end >= value.length) {
+      target = value.length;
+    } else {
+      const nextStart = info.end + 1;
+      let nextEnd = value.indexOf('\n', nextStart);
+      if (nextEnd < 0) nextEnd = value.length;
+      target = Math.min(nextStart + info.col, nextEnd);
+    }
+    moveCaretTo(id, target, extendSelection);
+  }
+
+  function appendText(id, text) {
+    insertTextAtSelection(id, text);
   }
 
   function deleteLastChar(id) {
-    const cur = controlState.get(id, 'value') || '';
-    if (cur === '') return;
-    controlState.set(id, 'value', cur.slice(0, -1));
-    if (typeof L.setDirty === 'function') L.setDirty(id);
-    dispatchInput(__wrap(id), null, 'deleteContentBackward');
+    deleteBackwardAtSelection(id);
   }
 
   function formOf(id) {
@@ -2014,16 +2274,22 @@
 
   function defaultSubmit(form, submitter) {
     if (typeof L.navigate !== 'function') return; // mock / one-shot: no navigation
+    const method = String(form.method || 'get').toLowerCase();
     const pairs = serializeForm(form, submitter);
-    const qs = pairs
+    const body = pairs
       .map(function (p) { return encodeURIComponent(p[0]) + '=' + encodeURIComponent(p[1]); })
       .join('&');
     let url = form.action || currentLocationHref();
     const hi = url.indexOf('#');
     if (hi >= 0) url = url.slice(0, hi);
-    // M4 limitation: POST is submitted as a query string like GET.
-    if (qs !== '') {
-      url = url + (url.indexOf('?') >= 0 ? '&' : '?') + qs;
+    if (method === 'post') {
+      if (typeof L.navigatePost === 'function') L.navigatePost(url, body);
+      else L.navigate(url, false); // older runtimes without POST navigation
+      setLiveURL(url);
+      return;
+    }
+    if (body !== '') {
+      url = url + (url.indexOf('?') >= 0 ? '&' : '?') + body;
     }
     L.navigate(url, false);
     setLiveURL(url);
@@ -2149,19 +2415,23 @@
       if (key === 'Escape') { blurActive(); return; }
       if (key === 'Enter') {
         if (tag === 'textarea') {
-          appendText(id, '\n');
+          insertTextAtSelection(id, '\n');
         } else {
           const f = formOf(id);
           if (f) f.submit();
         }
         return;
       }
-      if (key === 'Backspace') { deleteLastChar(id); return; }
-      if (key === 'ArrowLeft' || key === 'ArrowRight' || key === 'ArrowUp' || key === 'ArrowDown') {
-        return; // caret movement not implemented in M4
-      }
+      if (key === 'Backspace') { deleteBackwardAtSelection(id); return; }
+      if (key === 'Delete') { deleteForwardAtSelection(id); return; }
+      if (key === 'ArrowLeft') { moveCaretHorizontal(id, -1, !!mods.shiftKey); return; }
+      if (key === 'ArrowRight') { moveCaretHorizontal(id, 1, !!mods.shiftKey); return; }
+      if (key === 'ArrowUp') { moveCaretVertical(id, true, !!mods.shiftKey); return; }
+      if (key === 'ArrowDown') { moveCaretVertical(id, false, !!mods.shiftKey); return; }
+      if (key === 'Home') { moveCaretTo(id, 0, !!mods.shiftKey); return; }
+      if (key === 'End') { moveCaretTo(id, textControlValue(id).length, !!mods.shiftKey); return; }
       if (key.length === 1 && !mods.ctrlKey && !mods.metaKey && !mods.altKey) {
-        appendText(id, key);
+        insertTextAtSelection(id, key);
       }
       return;
     }
