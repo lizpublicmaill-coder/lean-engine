@@ -1669,7 +1669,7 @@
       p.search = p.search || '';
       return composeParts(p.protocol, p.hostname, p.port, p.pathname || '/', p.search, p.hash);
     }
-    if (!bSpecial) return r; // no absolute base to resolve against
+    if (!bSpecial && b.protocol !== 'file:') return r; // no resolvable absolute base
     // Protocol-relative: //host[/path[/...]]
     if (r.indexOf('//') === 0) {
       const rest = r.slice(2);
@@ -2324,9 +2324,14 @@
       const abs = resolveURLRef(String(href), currentLocationHref());
       if (!abs) return;
       const protocol = parseURLParts(abs).protocol;
-      if (['http:', 'https:', 'ws:', 'wss:'].indexOf(protocol) < 0 && protocol !== 'about:') {
-        return; // mailto:, javascript: etc. are ignored in M4
+      let follow = ['http:', 'https:', 'ws:', 'wss:', 'about:'].indexOf(protocol) >= 0;
+      if (!follow && protocol === 'file:') {
+        // A file: link is followed only from a file: (or schemeless) page, so a
+        // web page cannot drive top-level navigation into the local filesystem.
+        const curProtocol = parseURLParts(currentLocationHref()).protocol;
+        follow = curProtocol === 'file:' || curProtocol === '';
       }
+      if (!follow) return; // mailto:, javascript: etc. are ignored in M4
       if (typeof L.navigate === 'function') L.navigate(abs, false);
       return;
     }

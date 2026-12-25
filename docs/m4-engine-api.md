@@ -173,6 +173,10 @@ DOM/URL/title changes are turned into events and a fresh frame.
   documents, scripts and `fetch`. A `Cookie`-bearing or `Set-Cookie` subresource is not cached.
 * **`file:` subresource block**: a web (`http(s)`) page cannot load `file:` stylesheets or images
   (the same origin gate the scripts and `fetch()` use); `file:` pages may.
+* **`file:` top-level link navigation**: a `file:` (or schemeless) page may follow `file:` links
+  (`<a href>` click → `L.navigate`), which is how the native viewer walks a local site. A web
+  page still cannot drive top-level navigation into the local filesystem; `mailto:`/`javascript:`
+  links remain ignored.
 * **Native viewer on the live engine**: `ViewerModel` and the Win32 window are backed by
   `Engine`/`Session`/`View` (history, scroll, link clicks, resize, live timers/animations via a
   16 ms `WM_TIMER` → `advance_time`, and keyboard/text input). The one-shot `render_*` pipeline is
