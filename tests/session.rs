@@ -12,8 +12,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use lean_engine::{
-    Engine, EngineConfig, EngineEvent, HistoryEntry, LoadingState, Session, View, ViewId,
-    ViewOptions,
+    Engine, EngineConfig, EngineEvent, HistoryEntry, LoadingState, View, ViewId, ViewOptions,
 };
 
 // ---------------------------------------------------------------------------
@@ -101,7 +100,7 @@ impl TestServer {
             while !shutdown_thread.load(Ordering::SeqCst) {
                 match listener.accept() {
                     Ok((stream, _)) => {
-                        handle_conn(stream, &handler, &log_thread);
+                        handle_conn(stream, handler.as_ref(), &log_thread);
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                         thread::sleep(Duration::from_millis(2));

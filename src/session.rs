@@ -484,7 +484,7 @@ fn fetch_main(
 fn blank_rendered(width: u32, height: u32, url: &str, title: &str, status: u16) -> Rendered {
     let w = width.clamp(1, 8192);
     let h = height.clamp(1, 8192);
-    let mut canvas = Canvas::new(w as usize, h as usize, Color::WHITE);
+    let canvas = Canvas::new(w as usize, h as usize, Color::WHITE);
     let png = canvas.to_png().unwrap_or_default();
     let rgba = canvas.pixels.clone();
     Rendered {
