@@ -588,11 +588,45 @@ fn collect_inline(
             return;
         }
         "input" | "button" | "select" | "textarea" => {
+            // Draw the background box so it sits underneath text and the caret.
             if let Some((w, h)) = style.replaced {
                 out.push(InlineItem::Box {
                     w,
                     h,
                     bg: Color::rgb(232, 234, 237),
+                    link: link.map(|s| s.to_string()),
+                    node: node.clone(),
+                });
+
+                // Render the element's value attribute as visible text inside the box.
+                let val = dom::attr(node, "value")
+                    .unwrap_or_else(|| dom::attr(node, "defaultValue"))
+                    .unwrap_or_default();
+                if !val.is_empty() {
+                    let text_style = text_style(style);
+                    let text_item = InlineItem::Text {
+                        text: val.clone(),
+                        style: text_style,
+                        link: link.map(|s| s.to_string()),
+                        node: node.clone(),
+                        pre: style.pre,
+                        nowrap: style.nowrap,
+                    };
+                    out.push(text_item);
+                }
+                // Draw a caret (vertical bar) on top of the text and background.
+                let caret_w = 1.5;
+                let caret_x = if val.is_empty() {
+                    w / 2.0 - caret_w / 2.0
+                } else {
+                    w - caret_w - 2.0
+                };
+                let caret_y = 0.0;
+                let caret_h = h;
+                out.push(InlineItem::Box {
+                    w: caret_w,
+                    h: caret_h,
+                    bg: Color::rgb(0, 0, 0),
                     link: link.map(|s| s.to_string()),
                     node: node.clone(),
                 });

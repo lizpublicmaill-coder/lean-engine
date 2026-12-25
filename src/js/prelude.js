@@ -3301,6 +3301,95 @@
     return drainTimers(clock);
   };
 
+  // Number of milliseconds until the next pending timer fires; -1 when
+  // nothing is pending (or the runtime is absent).
+  L.nextTimerInMs = function () {
+    let next = Infinity;
+    for (const t of timers.values()) {
+      if (t.cancelled) continue;
+      if (t.due < next) next = t.due;
+    }
+    if (!isFinite(next)) return -1;
+    return Math.max(0, Math.floor(next - clock));
+  };
+
+  // Number of timers that are not cancelled.
+  L.pendingTimers = function () {
+    let n = 0;
+    for (const t of timers.values()) if (!t.cancelled) n++;
+    return n;
+  };
+
+  // Viewport width in CSS pixels.
+  let viewportWidth = (function () {
+    // Heuristic: use the smaller of window.innerWidth and window.outerWidth,
+    // clamped to a reasonable range for lean-engine's CSS pixel model.
+    const w = Math.min(
+      typeof window.innerWidth === 'number' ? window.innerWidth : 0,
+      typeof window.outerWidth === 'number' ? window.outerWidth : 0
+    );
+    return w.clamp(0, 8192);
+  })();
+
+  function parseCssWidthQuery(query) {
+    // Parse a CSS width query like "(min-width: Npx)", "(max-width: Npx)",
+    // "(orientation: portrait|landscape)", and/or "not"/"and" composition.
+    const normalized = query.trim().toLowerCase();
+    // Match parentheses and their contents
+    const parts = normalized.split(/\s+/);
+    let minW = null, maxW = null, orientation = null, notComposed = true;
+    for (let i = 0; i < parts.length; i++) {
+      const p = parts[i];
+      if (p === 'and' || p === 'not') {
+        // Composition operators; for simplicity, we just track them.
+        if (p === 'not') notComposed = false;
+        continue;
+      }
+      const m = p.match(/^\((min|max)-width:\s*(\d+)px\)$/);
+      if (m) {
+        if (m[1] === 'min') minW = parseInt(m[2]);
+        else maxW = parseInt(m[2]);
+      } else if (p === 'orientation:portrait' || p === 'orientation:landscape') {
+        orientation = p;
+      }
+    }
+    // Orientation handling (simple)
+    let isPortrait = false, isLandscape = false;
+    if (orientation === 'orientation:portrait') isPortrait = true;
+    if (orientation === 'orientation:landscape') isLandscape = true;
+
+    // Check the query
+    let matches = true;
+    if (minW !== null && viewportWidth < minW) matches = false;
+    if (maxW !== null && viewportWidth > maxW) matches = false;
+    if (notComposed && !isPortrait && !isLandscape) {
+      // If no orientation specified, just check width
+    }
+    // If orientation is specified, also check it
+    if (orientation) {
+      if (orientation === 'orientation:portrait' && !isPortrait) matches = false;
+      if (orientation === 'orientation:landscape' && !isLandscape) matches = false;
+    }
+    return matches;
+  }
+
+  window.matchMedia = function (query) {
+    const matches = parseCssWidthQuery(query);
+    return {
+      matches,
+      media: query,
+      onchange: null,
+      addEventListener: function () {},
+      removeEventListener: function () {},
+      addListener: function () {},
+      dispatchEvent: function () { return false; }
+    };
+  };
+
+  // stopRequested is set to true when the shell calls Engine::stop()
+  // (or when an in-flight fetch is aborted). The shell can poll this flag.
+  L.stopRequested = false;
+
   function runtimeElementId(nodeId) {
     let tid = nodeId;
     let guard = 0;
