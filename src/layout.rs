@@ -600,8 +600,7 @@ fn collect_inline(
 
                 // Render the element's value attribute as visible text inside the box.
                 let val = dom::attr(node, "value")
-                    .unwrap_or_else(|| dom::attr(node, "defaultValue"))
-                    .unwrap_or_default();
+                    .unwrap_or_else(|| dom::attr(node, "defaultValue").unwrap_or_default());
                 if !val.is_empty() {
                     let text_style = text_style(style);
                     let text_item = InlineItem::Text {
