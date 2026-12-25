@@ -571,9 +571,12 @@ fn collect_sheets(
                         let href = href.trim();
                         if !href.is_empty() && !href.to_ascii_lowercase().starts_with("data:") {
                             if let Ok(url) = base.join(href) {
-                                if let Ok(bytes) =
-                                    net::load_resource(session, &url, MAX_STYLESHEET_BYTES, base)
-                                {
+                                if let Ok(bytes) = net::load_resource(
+                                    session,
+                                    &url,
+                                    MAX_STYLESHEET_BYTES,
+                                    Some(base),
+                                ) {
                                     let text = String::from_utf8_lossy(&bytes);
                                     let sheet = css::parse_stylesheet(&text);
                                     if !sheet.rules.is_empty() {
