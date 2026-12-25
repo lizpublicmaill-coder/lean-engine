@@ -507,7 +507,10 @@ fn navigate_error_pages_and_local_paths() {
     assert_eq!(view.url(), "ftp://example.com/data");
     assert!(view.rendered().text.contains("Invalid or unsupported URL"));
     let events = engine.poll_events();
-    assert_eq!(tags(&events), vec!["started", "url", "title", "stopped"]);
+    // The title was already "Error" from the previous error page, so no
+    // TitleChanged event is emitted for the second one.
+    assert_eq!(tags(&events), vec!["started", "url", "stopped"]);
+    assert!(!title_changed(&events, "Error"));
     assert_eq!(
         last_url_changed(&events),
         Some((view.id(), "ftp://example.com/data".into(), true, false))
