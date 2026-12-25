@@ -69,3 +69,11 @@ jobs:
           name: render-out
           path: out/
           if-no-files-found: warn
+
+      - name: Upload Windows executable
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lean-engine-windows
+          path: target/release/lean-engine.exe
+          if-no-files-found: warn

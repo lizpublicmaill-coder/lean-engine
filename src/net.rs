@@ -12,26 +12,61 @@ pub struct FetchResult {
     pub content_type: Option<String>,
     pub body: Vec<u8>,
     pub truncated: bool,
+    /// Every response header, name lower-cased, in wire order (duplicates
+    /// such as multiple `Set-Cookie` lines are kept). Used by the M4 session
+    /// layer for cookies and caching; the render pipeline ignores it.
+    pub headers: Vec<(String, String)>,
+}
+
+fn agent() -> ureq::Agent {
+    ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(15))
+        .timeout_read(Duration::from_secs(30))
+        .user_agent(USER_AGENT)
+        .build()
 }
 
 /// Fetch a URL with GET. HTTP error statuses (4xx/5xx) are returned as normal
 /// results so the caller can render an error page or inspect the body.
 pub fn fetch(url: &Url, max_bytes: usize) -> Result<FetchResult, String> {
-    let agent = ureq::AgentBuilder::new()
-        .timeout_connect(Duration::from_secs(15))
-        .timeout_read(Duration::from_secs(30))
-        .user_agent(USER_AGENT)
-        .build();
+    fetch_with_headers(url, max_bytes, &[])
+}
 
-    let resp = match agent.get(url.as_str()).call() {
+/// Like [`fetch`], but sends extra request headers (e.g. `Cookie`).
+pub fn fetch_with_headers(
+    url: &Url,
+    max_bytes: usize,
+    extra_headers: &[(&str, &str)],
+) -> Result<FetchResult, String> {
+    let agent = agent();
+    let mut request = agent.get(url.as_str());
+    for (name, value) in extra_headers {
+        request = request.set(name, value);
+    }
+
+    let resp = match request.call() {
         Ok(r) => r,
         Err(ureq::Error::Status(_, r)) => r,
         Err(e) => return Err(format!("request failed for {url}: {e}")),
     };
 
+    let final_url = Url::parse(resp.get_url()).unwrap_or_else(|_| url.clone());
+
+    // If a redirect (or any response) ends up pointing to a file: URL, block it
+    // so a web page cannot be redirected onto the local filesystem.
+    if final_url.scheme() == "file" {
+        return Err("redirect to file: URL blocked".to_string());
+    }
+
     let status = resp.status();
     let content_type = resp.header("content-type").map(|s| s.to_string());
-    let final_url = Url::parse(resp.get_url()).unwrap_or_else(|_| url.clone());
+
+    let mut headers = Vec::new();
+    for name in resp.headers_names() {
+        for value in resp.all(&name) {
+            headers.push((name.clone(), value.to_string()));
+        }
+    }
 
     let mut body = Vec::new();
     let mut reader = resp.into_reader().take((max_bytes as u64) + 1);
@@ -49,7 +84,21 @@ pub fn fetch(url: &Url, max_bytes: usize) -> Result<FetchResult, String> {
         content_type,
         body,
         truncated,
+        headers,
     })
+}
+
+/// Returns `true` when a document with `doc_url` is allowed to load `file:` URLs.
+/// `true` when doc_url is `None` (no document URL, e.g. a purely local file page)
+/// or when the document URL's scheme is `file`. `false` for `http`/`https` (web
+/// pages block file access) and for any other non‑file scheme (treated as a web
+/// origin).
+pub fn file_scheme_allowed(doc_url: Option<&Url>) -> bool {
+    match doc_url {
+        None => true,                            // no URL → local-page, allow file:
+        Some(u) if u.scheme() == "file" => true, // file:// page → allow file:
+        Some(_) => false,                        // http/https or any other scheme → block
+    }
 }
 
 /// Resolve a link / image reference against a base URL. Returns `None` for

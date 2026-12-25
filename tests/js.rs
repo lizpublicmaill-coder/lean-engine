@@ -137,7 +137,11 @@ fn inline_script_runs_and_console_is_captured() {
 </script>"#,
     );
     assert_eq!(r.scripts_run, 1);
-    assert!(r.js_errors.is_empty(), "unexpected errors: {:?}", r.js_errors);
+    assert!(
+        r.js_errors.is_empty(),
+        "unexpected errors: {:?}",
+        r.js_errors
+    );
     assert_eq!(
         r.console_output,
         lines(&[
@@ -194,7 +198,10 @@ fn non_executable_scripts_are_skipped() {
 <script type="text/ecmascript">console.log('text ecmascript ran');</script>
 <script type="">console.log('empty type ran');</script>"#,
     );
-    assert_eq!(r.scripts_run, 5, "only the five accepted MIME types execute");
+    assert_eq!(
+        r.scripts_run, 5,
+        "only the five accepted MIME types execute"
+    );
     assert!(r.js_errors.is_empty(), "{:?}", r.js_errors);
     assert_eq!(
         r.console_output,
@@ -206,7 +213,12 @@ fn non_executable_scripts_are_skipped() {
             "log: empty type ran",
         ])
     );
-    for skipped in ["module must not run", "template must not run", "nomodule must not run", "not\":\"executed"] {
+    for skipped in [
+        "module must not run",
+        "template must not run",
+        "nomodule must not run",
+        "not\":\"executed",
+    ] {
         assert!(
             !r.console_output.iter().any(|l| l.contains(skipped)),
             "skipped script ran: {skipped:?} in {:?}",
@@ -267,7 +279,10 @@ fn external_script_runs_and_missing_external_is_reported() {
     std::fs::write(dir.join("page.html"), html).unwrap();
 
     let r = render_file(&dir.join("page.html"), &opts()).expect("render temp page");
-    assert_eq!(r.scripts_run, 2, "external script plus inline; missing external is not counted");
+    assert_eq!(
+        r.scripts_run, 2,
+        "external script plus inline; missing external is not counted"
+    );
     assert_eq!(r.js_errors.len(), 1, "errors: {:?}", r.js_errors);
     let err = &r.js_errors[0];
     assert!(err.contains("script"), "error: {err}");
@@ -277,7 +292,11 @@ fn external_script_runs_and_missing_external_is_reported() {
         lines(&["log: external ran", "log: inline after missing"])
     );
     assert!(r.text.contains("external wrote this"), "text: {}", r.text);
-    assert!(!r.text.contains("external ran"), "external script text leaked: {}", r.text);
+    assert!(
+        !r.text.contains("external ran"),
+        "external script text leaked: {}",
+        r.text
+    );
     let _ = std::fs::remove_dir_all(&dir);
 
     // Without a base URL a relative script src cannot be resolved: it is recorded, not counted, not fatal.
@@ -286,7 +305,11 @@ fn external_script_runs_and_missing_external_is_reported() {
     );
     assert_eq!(r.scripts_run, 1);
     assert_eq!(r.js_errors.len(), 1, "errors: {:?}", r.js_errors);
-    assert!(r.js_errors[0].contains("relative.js"), "error: {}", r.js_errors[0]);
+    assert!(
+        r.js_errors[0].contains("relative.js"),
+        "error: {}",
+        r.js_errors[0]
+    );
     assert_eq!(r.console_output, lines(&["log: ran after bad src"]));
 }
 
@@ -307,7 +330,11 @@ fn script_source_text_never_appears_in_rendered_text() {
         "inline script text leaked: {}",
         r.text
     );
-    assert!(!r.text.contains("var secretInlineToken"), "inline script text leaked: {}", r.text);
+    assert!(
+        !r.text.contains("var secretInlineToken"),
+        "inline script text leaked: {}",
+        r.text
+    );
     assert_eq!(r.console_output, lines(&["log: script source hidden"]));
 
     let fixture_r = render_fixture("js.html");
@@ -379,8 +406,16 @@ fn create_element_text_node_and_append_are_rendered() {
     assert_eq!(r.scripts_run, 1);
     assert!(r.text.contains("Created Heading"), "text: {}", r.text);
     assert!(r.text.contains("First Second"), "text: {}", r.text);
-    assert!(!r.text.contains("placeholder"), "textContent should remove old children: {}", r.text);
-    assert!(!r.text.contains("hidden comment text"), "comments are not text: {}", r.text);
+    assert!(
+        !r.text.contains("placeholder"),
+        "textContent should remove old children: {}",
+        r.text
+    );
+    assert!(
+        !r.text.contains("hidden comment text"),
+        "comments are not text: {}",
+        r.text
+    );
     assert_eq!(r.console_output, lines(&["log: heading=H2 children=2"]));
 }
 
@@ -403,8 +438,16 @@ fn inner_html_and_text_content_replace_dom_content() {
     assert_eq!(r.scripts_run, 1);
     assert!(r.text.contains("Alpha Bold"), "text: {}", r.text);
     assert!(r.text.contains("Gamma"), "text: {}", r.text);
-    assert!(!r.text.contains("Beta"), "textContent should replace children: {}", r.text);
-    assert!(!r.text.contains("old child"), "innerHTML should replace old children: {}", r.text);
+    assert!(
+        !r.text.contains("Beta"),
+        "textContent should replace children: {}",
+        r.text
+    );
+    assert!(
+        !r.text.contains("old child"),
+        "innerHTML should replace old children: {}",
+        r.text
+    );
     assert_eq!(
         r.console_output,
         lines(&[
@@ -478,8 +521,16 @@ fn insert_before_remove_child_replace_child_and_clone_node() {
     assert!(r.text.contains("Zero"), "text: {}", r.text);
     assert!(r.text.contains("Two clone"), "text: {}", r.text);
     assert!(r.text.contains("Copied"), "text: {}", r.text);
-    assert!(!r.text.contains("One"), "replaced child should not render: {}", r.text);
-    assert!(!r.text.contains("Three"), "removed child should not render: {}", r.text);
+    assert!(
+        !r.text.contains("One"),
+        "replaced child should not render: {}",
+        r.text
+    );
+    assert!(
+        !r.text.contains("Three"),
+        "removed child should not render: {}",
+        r.text
+    );
 }
 
 #[test]
@@ -875,7 +926,10 @@ fn throwing_event_listener_logs_and_dispatch_continues() {
     );
     let out = &r.console_output;
     assert_eq!(out.len(), 4, "{out:?}");
-    assert!(out[0].starts_with("error:"), "expected console.error first: {out:?}");
+    assert!(
+        out[0].starts_with("error:"),
+        "expected console.error first: {out:?}"
+    );
     assert!(out[0].contains("listener boom"), "{out:?}");
     assert_eq!(out[1], "log: second listener ran");
     assert_eq!(out[2], "log: outer still ran");
@@ -902,7 +956,13 @@ fn timer_ordering_and_nested_set_timeout() {
     assert!(out.errors.is_empty(), "{:?}", out.errors);
     assert_eq!(
         out.console,
-        lines(&["log: sync", "log: t0", "log: t50", "log: nested-50", "log: t500"])
+        lines(&[
+            "log: sync",
+            "log: t0",
+            "log: t50",
+            "log: nested-50",
+            "log: t500"
+        ])
     );
     assert_eq!(out.timers_run, 4, "three timeouts plus the nested one");
 }
@@ -949,7 +1009,10 @@ fn timer_callback_errors_go_to_console_error_and_do_not_abort_drain() {
         "timer callback errors are logged through console.error, not script errors: {:?}",
         out.errors
     );
-    assert_eq!(out.timers_run, 3, "the throwing callback still counts as executed");
+    assert_eq!(
+        out.timers_run, 3,
+        "the throwing callback still counts as executed"
+    );
     assert_eq!(out.console.len(), 3, "{:?}", out.console);
     assert_eq!(out.console[0], "log: first timer");
     assert!(
@@ -1033,10 +1096,7 @@ fn storage_operations_and_reported_contents() {
 </script>"#,
     );
     assert!(r.js_errors.is_empty(), "{:?}", r.js_errors);
-    assert_eq!(
-        r.local_storage,
-        pairs(&[("count", "3"), ("theme", "dark")])
-    );
+    assert_eq!(r.local_storage, pairs(&[("count", "3"), ("theme", "dark")]));
 }
 
 #[test]
@@ -1219,18 +1279,31 @@ fn fixture_script_output_via_run_document() {
     let out = run_document(&doc);
 
     assert_eq!(out.scripts_run, 3, "two inline scripts plus assets/app.js");
-    assert!(out.errors.is_empty(), "unexpected script errors: {:?}", out.errors);
+    assert!(
+        out.errors.is_empty(),
+        "unexpected script errors: {:?}",
+        out.errors
+    );
     assert_eq!(out.fetch_count, 1, "app.js fetches assets/data.json once");
-    assert_eq!(out.timers_run, 4, "timeout 0, timeout 50 and two interval ticks");
+    assert_eq!(
+        out.timers_run, 4,
+        "timeout 0, timeout 50 and two interval ticks"
+    );
     assert_eq!(
         out.local_storage,
         pairs(&[("demo.theme", "light"), ("demo.visits", "1")])
     );
     assert_eq!(out.session_storage, pairs(&[("demo.session", "shared")]));
-    assert!(out.dialogs.is_empty(), "fixture uses no alert/confirm/prompt: {:?}", out.dialogs);
+    assert!(
+        out.dialogs.is_empty(),
+        "fixture uses no alert/confirm/prompt: {:?}",
+        out.dialogs
+    );
     assert_eq!(out.console, fixture_expected_console());
     assert_eq!(doc.title(), "JavaScript Demo");
-    assert!(doc.text_content().contains("hello from data.json (count=3)"));
+    assert!(doc
+        .text_content()
+        .contains("hello from data.json (count=3)"));
 }
 
 #[test]
@@ -1240,8 +1313,16 @@ fn fixture_js_html_renders_png_with_scripts_applied() {
     assert_eq!((r.width, r.height), (1000, 760));
     assert_eq!(r.title, "JavaScript Demo");
     assert_eq!(r.scripts_run, 3, "two inline scripts plus assets/app.js");
-    assert!(r.js_errors.is_empty(), "unexpected script errors: {:?}", r.js_errors);
-    assert!(r.document_height > 0.0, "document height {}", r.document_height);
+    assert!(
+        r.js_errors.is_empty(),
+        "unexpected script errors: {:?}",
+        r.js_errors
+    );
+    assert!(
+        r.document_height > 0.0,
+        "document height {}",
+        r.document_height
+    );
     assert!(r.display_items > 20, "display items {}", r.display_items);
     assert_eq!(r.console_output, fixture_expected_console());
     assert_eq!(
@@ -1303,5 +1384,126 @@ fn fixture_js_html_renders_png_with_scripts_applied() {
     assert!(
         orange >= 3000,
         "expected the JS-applied .status #ff8800 card, got {orange} orange pixels"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// M4 security: web pages must not read local files; endless scripts time out
+// ---------------------------------------------------------------------------
+
+#[test]
+fn web_page_fetch_cannot_read_local_files() {
+    let dir = temp_dir("m4_fetch_block");
+    let secret_path = dir.join("secret.json");
+    std::fs::write(&secret_path, r#"{"secret":"TOP-SECRET-LOCAL-FILE"}"#).unwrap();
+    let file_url = Url::from_file_path(&secret_path).unwrap().to_string();
+    let html = format!(
+        r#"<!doctype html><html><head><title>Blocked fetch</title></head><body>
+<p id="out">safe</p>
+<script>
+  fetch('{file_url}')
+    .then(function (r) {{ return r.text(); }})
+    .then(function (t) {{
+      console.log('LEAK:' + t);
+      document.getElementById('out').textContent = 'LEAK:' + t;
+    }})
+    .catch(function (e) {{
+      const msg = String((e && e.message) || e);
+      console.log('blocked=' + (msg.toLowerCase().indexOf('blocked') >= 0));
+    }});
+</script></body></html>"#
+    );
+    let r = render_at(&html, "http://web-page.test/index.html");
+    assert!(
+        r.console_output.iter().any(|l| l == "log: blocked=true"),
+        "fetch(file:) from a web page should reject with a blocked error: {:?}",
+        r.console_output
+    );
+    assert!(
+        !r.console_output.iter().any(|l| l.contains("LEAK"))
+            && !r.text.contains("TOP-SECRET-LOCAL-FILE")
+            && !r.text.contains("LEAK"),
+        "local file contents leaked to a web page: console={:?} text={:?}",
+        r.console_output,
+        r.text
+    );
+    assert_eq!(r.images_rendered, 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn web_page_script_src_and_image_cannot_read_local_files() {
+    let dir = temp_dir("m4_script_block");
+    let script_path = dir.join("local.js");
+    std::fs::write(
+        &script_path,
+        "console.log('LEAKED-SCRIPT'); document.getElementById('out').textContent = 'LEAKED-SCRIPT';",
+    )
+    .unwrap();
+    let script_url = Url::from_file_path(&script_path).unwrap().to_string();
+    let html = format!(
+        r#"<!doctype html><html><head><title>Blocked script</title></head><body>
+<div id="out">safe</div>
+<script src="{script_url}"></script>
+</body></html>"#
+    );
+    let r = render_at(&html, "http://web-page.test/index.html");
+    assert!(
+        r.js_errors.iter().any(|e| e.contains("blocked")),
+        "external file: script should be blocked with a recorded error: {:?}",
+        r.js_errors
+    );
+    assert!(
+        !r.console_output.iter().any(|l| l.contains("LEAKED"))
+            && r.text.contains("safe")
+            && !r.text.contains("LEAKED-SCRIPT"),
+        "local script ran on a web page: console={:?} text={:?}",
+        r.console_output,
+        r.text
+    );
+
+    // A local image referenced by a web page is not loaded either.
+    let img_path = fixture("assets/logo.png");
+    let img_url = Url::from_file_path(&img_path).unwrap().to_string();
+    let img_html = format!(
+        r#"<!doctype html><html><body><img src="{img_url}" width="64" height="64"><p>image check</p></body></html>"#
+    );
+    let r_img = render_at(&img_html, "http://web-page.test/index.html");
+    assert_eq!(
+        r_img.images_rendered, 0,
+        "file: image must not be rendered on an http page"
+    );
+    assert!(r_img.text.contains("image check"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn endless_script_is_stopped_by_the_time_limit() {
+    let html = r#"<!doctype html><html><head><title>Time limit</title></head><body>
+<div id="out">before</div>
+<script>
+  document.getElementById('out').textContent = 'started';
+  while (true) {}
+</script>
+</body></html>"#;
+    let start = std::time::Instant::now();
+    let r = render_at(html, "http://time-limit.test/index.html");
+    let elapsed = start.elapsed();
+    assert!(
+        r.js_errors
+            .iter()
+            .any(|e| e.to_ascii_lowercase().contains("interrupt")),
+        "endless script should be interrupted by the time limit: {:?}",
+        r.js_errors
+    );
+    assert_eq!(r.scripts_run, 1);
+    assert!(
+        r.text.contains("started"),
+        "DOM work before the endless loop should still render: {:?}",
+        r.text
+    );
+    assert!(
+        elapsed.as_secs() < 30,
+        "time limit took implausibly long: {elapsed:?}"
     );
 }

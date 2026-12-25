@@ -5,12 +5,24 @@ use std::path::Path;
 use url::Url;
 
 use crate::dom::Document;
-use crate::layout::{layout_document, DisplayItem, LinkRect};
+use crate::layout::{layout_document, DisplayItem, LayoutResult, LinkRect};
 use crate::net;
 use crate::paint::{self, Canvas, Color, GlyphCache};
 use crate::text::Fonts;
 
 const MAX_DOCUMENT_BYTES: usize = 16 * 1024 * 1024;
+
+/// Extra metadata passed into [`render_document`] (everything in [`Rendered`]
+/// that is not produced by layout/paint).
+#[derive(Clone, Debug, Default)]
+pub(crate) struct RenderMeta {
+    pub status: u16,
+    pub final_url: String,
+    pub scripts_run: usize,
+    pub js_errors: Vec<String>,
+    pub console_output: Vec<String>,
+    pub local_storage: Vec<(String, String)>,
+}
 
 #[derive(Clone, Debug)]
 pub struct RenderOptions {
@@ -57,23 +69,26 @@ pub struct Rendered {
     pub local_storage: Vec<(String, String)>,
 }
 
-/// Render an HTML source string. `url` is the base URL for relative resources.
-pub fn render_source(source: &str, url: Option<Url>, opts: &RenderOptions) -> Result<Rendered, String> {
-    let width = opts.width.clamp(1, 8192) as usize;
-    let height = opts.height.clamp(1, 8192) as usize;
-
-    let doc = Document::parse_html(source, url.clone());
-    // Scripts run before style, layout and paint, so DOM changes they make are rendered.
-    let js = crate::js::run_document(&doc);
+/// Render an already-parsed (and possibly script-mutated) document to a PNG,
+/// raw RGBA pixels and the layout result (for hit testing).
+pub(crate) fn render_document(
+    doc: &Document,
+    width: u32,
+    height: u32,
+    scroll_y: f32,
+    meta: RenderMeta,
+) -> Result<(Rendered, LayoutResult), String> {
+    let width = width.clamp(1, 8192) as usize;
+    let height = height.clamp(1, 8192) as usize;
     let title = doc.title();
     let text = doc.text_content();
 
     let fonts = Fonts::load();
-    let layout = layout_document(&doc, width as f32, height as f32, &fonts);
+    let layout = layout_document(doc, width as f32, height as f32, &fonts);
 
     let mut canvas = Canvas::new(width, height, Color::WHITE);
     let mut cache = GlyphCache::new();
-    let scroll = opts.scroll_y;
+    let scroll = scroll_y;
     let mut images_rendered = 0usize;
 
     for item in &layout.items {
@@ -122,26 +137,47 @@ pub fn render_source(source: &str, url: Option<Url>, opts: &RenderOptions) -> Re
 
     let png = canvas.to_png()?;
     let rgba = canvas.pixels.clone();
-
-    Ok(Rendered {
-        final_url: url.map(|u| u.to_string()).unwrap_or_default(),
+    let rendered = Rendered {
+        final_url: meta.final_url,
         title,
-        status: 0,
+        status: meta.status,
         png,
         rgba,
         width: width as u32,
         height: height as u32,
         text,
-        links: layout.links,
+        links: layout.links.clone(),
         document_height: layout.height,
         display_items: layout.items.len(),
         images_rendered,
         fonts_loaded: fonts.has_fonts(),
+        scripts_run: meta.scripts_run,
+        js_errors: meta.js_errors,
+        console_output: meta.console_output,
+        local_storage: meta.local_storage,
+    };
+    Ok((rendered, layout))
+}
+
+/// Render an HTML source string. `url` is the base URL for relative resources.
+pub fn render_source(
+    source: &str,
+    url: Option<Url>,
+    opts: &RenderOptions,
+) -> Result<Rendered, String> {
+    let doc = Document::parse_html(source, url.clone());
+    // Scripts run before style, layout and paint, so DOM changes they make are rendered.
+    let js = crate::js::run_document(&doc);
+    let meta = RenderMeta {
+        status: 0,
+        final_url: url.map(|u| u.to_string()).unwrap_or_default(),
         scripts_run: js.scripts_run,
         js_errors: js.errors,
         console_output: js.console,
         local_storage: js.local_storage,
-    })
+    };
+    let (rendered, _layout) = render_document(&doc, opts.width, opts.height, opts.scroll_y, meta)?;
+    Ok(rendered)
 }
 
 /// Render a `http`, `https` or `file` URL.
@@ -160,7 +196,8 @@ pub fn render_url(input: &str, opts: &RenderOptions) -> Result<Rendered, String>
             let path = url
                 .to_file_path()
                 .map_err(|_| format!("invalid file url: {url}"))?;
-            let source = std::fs::read(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+            let source =
+                std::fs::read(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
             let source = String::from_utf8_lossy(&source);
             render_source(&source, Some(url), opts)
         }
@@ -173,6 +210,7 @@ pub fn render_file(path: &Path, opts: &RenderOptions) -> Result<Rendered, String
     let abs = path
         .canonicalize()
         .map_err(|e| format!("cannot resolve {}: {e}", path.display()))?;
-    let url = Url::from_file_path(&abs).map_err(|_| format!("cannot build file url for {}", abs.display()))?;
+    let url = Url::from_file_path(&abs)
+        .map_err(|_| format!("cannot build file url for {}", abs.display()))?;
     render_url(url.as_str(), opts)
 }

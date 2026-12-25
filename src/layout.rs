@@ -61,11 +61,23 @@ pub struct LinkRect {
     pub url: String,
 }
 
+#[derive(Clone, Debug)]
+pub struct HitBox {
+    /// The element that owns this box (never a text/comment node).
+    pub node: Handle,
+    /// Document coordinates (same space as LinkRect: y is unshifted by scroll).
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
 pub struct LayoutResult {
     pub items: Vec<DisplayItem>,
     pub links: Vec<LinkRect>,
     /// Total document height (content may extend below the viewport).
     pub height: f32,
+    pub hits: Vec<HitBox>,
 }
 
 struct Ctx<'a> {
@@ -76,7 +88,12 @@ struct Ctx<'a> {
 }
 
 /// Lay out a whole document in a `viewport_width` x `viewport_height` viewport.
-pub fn layout_document(doc: &Document, viewport_width: f32, viewport_height: f32, fonts: &Fonts) -> LayoutResult {
+pub fn layout_document(
+    doc: &Document,
+    viewport_width: f32,
+    viewport_height: f32,
+    fonts: &Fonts,
+) -> LayoutResult {
     let vw = viewport_width.max(1.0);
     let engine = StyleEngine::collect(doc, vw, viewport_height.max(1.0));
     let mut ctx = Ctx {
@@ -89,6 +106,7 @@ pub fn layout_document(doc: &Document, viewport_width: f32, viewport_height: f32
         items: Vec::new(),
         links: Vec::new(),
         height: 0.0,
+        hits: Vec::new(),
     };
 
     if let Some(html) = dom::find_first(&doc.dom.document, "html") {
@@ -108,6 +126,7 @@ pub fn layout_document(doc: &Document, viewport_width: f32, viewport_height: f32
             &mut ctx,
             &mut out.items,
             &mut out.links,
+            &mut out.hits,
         );
         out.height = h;
     }
@@ -128,7 +147,12 @@ fn text_style(s: &Style) -> TextStyle {
 }
 
 /// Push a block's background and borders into `items`.
-fn push_background_and_borders(items: &mut Vec<DisplayItem>, style: &Style, width: f32, height: f32) {
+fn push_background_and_borders(
+    items: &mut Vec<DisplayItem>,
+    style: &Style,
+    width: f32,
+    height: f32,
+) {
     if !style.visible {
         return;
     }
@@ -143,7 +167,13 @@ fn push_background_and_borders(items: &mut Vec<DisplayItem>, style: &Style, widt
     }
     let bc = style.border_color;
     if style.border_top > 0.0 {
-        items.push(DisplayItem::Rect { x: 0.0, y: 0.0, w: width, h: style.border_top, color: bc });
+        items.push(DisplayItem::Rect {
+            x: 0.0,
+            y: 0.0,
+            w: width,
+            h: style.border_top,
+            color: bc,
+        });
     }
     if style.border_bottom > 0.0 {
         items.push(DisplayItem::Rect {
@@ -155,7 +185,13 @@ fn push_background_and_borders(items: &mut Vec<DisplayItem>, style: &Style, widt
         });
     }
     if style.border_left > 0.0 {
-        items.push(DisplayItem::Rect { x: 0.0, y: 0.0, w: style.border_left, h: height, color: bc });
+        items.push(DisplayItem::Rect {
+            x: 0.0,
+            y: 0.0,
+            w: style.border_left,
+            h: height,
+            color: bc,
+        });
     }
     if style.border_right > 0.0 {
         items.push(DisplayItem::Rect {
@@ -218,15 +254,23 @@ fn layout_block(
     ctx: &mut Ctx,
     items: &mut Vec<DisplayItem>,
     links: &mut Vec<LinkRect>,
+    hits: &mut Vec<HitBox>,
 ) -> f32 {
     let border_width = border_width.max(0.0);
     let content_x = x + style.border_left + style.padding_left;
     let content_y = y + style.border_top + style.padding_top;
-    let content_w =
-        (border_width - style.border_left - style.border_right - style.padding_left - style.padding_right).max(0.0);
+    let content_w = (border_width
+        - style.border_left
+        - style.border_right
+        - style.padding_left
+        - style.padding_right)
+        .max(0.0);
 
+    let hit_index = hits.len();
     let mut local: Vec<DisplayItem> = Vec::new();
-    let natural_h = layout_block_contents(node, style, content_x, content_y, content_w, link, ctx, &mut local, links);
+    let natural_h = layout_block_contents(
+        node, style, content_x, content_y, content_w, link, ctx, &mut local, links, hits,
+    );
     let mut content_h = style.height.unwrap_or(natural_h);
     if let Some(min) = style.min_height {
         content_h = content_h.max(min);
@@ -234,7 +278,21 @@ fn layout_block(
     if let Some(max) = style.max_height {
         content_h = content_h.min(max.max(0.0));
     }
-    let border_h = content_h + style.padding_top + style.padding_bottom + style.border_top + style.border_bottom;
+    let border_h = content_h
+        + style.padding_top
+        + style.padding_bottom
+        + style.border_top
+        + style.border_bottom;
+    hits.insert(
+        hit_index,
+        HitBox {
+            node: node.clone(),
+            x,
+            y,
+            w: border_width,
+            h: border_h,
+        },
+    );
 
     // List markers are drawn in the parent's padding area.
     if let Some(m) = &marker {
@@ -274,6 +332,7 @@ fn layout_block_contents(
     ctx: &mut Ctx,
     items: &mut Vec<DisplayItem>,
     links: &mut Vec<LinkRect>,
+    hits: &mut Vec<HitBox>,
 ) -> f32 {
     let mut y_cursor = content_y;
     let mut pending: Vec<InlineItem> = Vec::new();
@@ -296,6 +355,7 @@ fn layout_block_contents(
                     text,
                     style: text_style(style),
                     link: link.clone(),
+                    node: node.clone(),
                     pre: style.pre,
                     nowrap: style.nowrap,
                 });
@@ -318,6 +378,7 @@ fn layout_block_contents(
                             ctx,
                             items,
                             links,
+                            hits,
                         );
                         y_cursor += h;
                     }
@@ -334,16 +395,8 @@ fn layout_block_contents(
 
                     let child_link = child_link_for(&child, link.as_deref(), ctx);
                     let h = layout_block(
-                        &child,
-                        &cs,
-                        child_x,
-                        y_cursor,
-                        child_w,
-                        marker,
-                        child_link,
-                        ctx,
-                        items,
-                        links,
+                        &child, &cs, child_x, y_cursor, child_w, marker, child_link, ctx, items,
+                        links, hits,
                     );
                     y_cursor += h;
                     prev_mb = cs.margin_bottom;
@@ -352,9 +405,23 @@ fn layout_block_contents(
                     if cs.display == Display::InlineBlock {
                         // A direct inline-block child of a block: emit its box
                         // within the inline formatting context being collected.
-                        collect_inline_box(&child, &cs, child_link.as_deref(), &mut pending, content_w, ctx);
+                        collect_inline_box(
+                            &child,
+                            &cs,
+                            child_link.as_deref(),
+                            &mut pending,
+                            content_w,
+                            ctx,
+                        );
                     } else {
-                        collect_inline(&child, &cs, child_link.as_deref(), &mut pending, content_w, ctx);
+                        collect_inline(
+                            &child,
+                            &cs,
+                            child_link.as_deref(),
+                            &mut pending,
+                            content_w,
+                            ctx,
+                        );
                     }
                 }
             }
@@ -365,7 +432,17 @@ fn layout_block_contents(
     if !pending.is_empty() {
         y_cursor += prev_mb;
         prev_mb = 0.0;
-        let h = layout_inline(pending, content_x, y_cursor, content_w, style.align, ctx, items, links);
+        let h = layout_inline(
+            pending,
+            content_x,
+            y_cursor,
+            content_w,
+            style.align,
+            ctx,
+            items,
+            links,
+            hits,
+        );
         y_cursor += h;
     }
     y_cursor += prev_mb;
@@ -378,6 +455,7 @@ enum InlineItem {
         text: String,
         style: TextStyle,
         link: Option<String>,
+        node: Handle,
         pre: bool,
         nowrap: bool,
     },
@@ -387,12 +465,14 @@ enum InlineItem {
         w: f32,
         h: f32,
         link: Option<String>,
+        node: Handle,
     },
     Box {
         w: f32,
         h: f32,
         bg: Color,
         link: Option<String>,
+        node: Handle,
     },
     /// A laid-out inline-block box: internal display items relative to its top-left.
     Block {
@@ -400,7 +480,9 @@ enum InlineItem {
         h: f32,
         items: Vec<DisplayItem>,
         links: Vec<LinkRect>,
+        hits: Vec<HitBox>,
         link: Option<String>,
+        node: Handle,
     },
 }
 
@@ -420,10 +502,21 @@ fn collect_image(
         Some(s) => s,
         None => return,
     };
-    let url = match ctx.base_url.as_ref().and_then(|base| net::resolve(base, &src)) {
+    let url = match ctx
+        .base_url
+        .as_ref()
+        .and_then(|base| net::resolve(base, &src))
+    {
         Some(u) => u,
         None => return,
     };
+    // Origin gating: a page with a web (http/https) base URL may not pull
+    // local files into the render. Record the cache key as a load failure
+    // (`None`) and skip, matching the way a failed load is cached.
+    if url.scheme() == "file" && !net::file_scheme_allowed(ctx.base_url.as_ref()) {
+        ctx.images.insert(url.to_string(), None);
+        return;
+    }
     let key = url.to_string();
     if !ctx.images.contains_key(&key) {
         let decoded = net::load(&url, 16 * 1024 * 1024)
@@ -460,6 +553,7 @@ fn collect_image(
         w,
         h,
         link: link.map(|s| s.to_string()),
+        node: node.clone(),
     });
 }
 
@@ -488,6 +582,7 @@ fn collect_inline(
                     h,
                     bg: Color::rgb(232, 234, 237),
                     link: link.map(|s| s.to_string()),
+                    node: node.clone(),
                 });
             }
             return;
@@ -508,6 +603,7 @@ fn collect_inline(
                     text,
                     style: text_style(style),
                     link: child_link.clone(),
+                    node: node.clone(),
                     pre: style.pre,
                     nowrap: style.nowrap,
                 });
@@ -604,6 +700,7 @@ fn collect_inline_box(
             h,
             bg: cs.background.unwrap_or(Color::rgb(232, 234, 237)),
             link: link.map(|s| s.to_string()),
+            node: child.clone(),
         });
     } else {
         collect_inline_block(child, cs, link, out, avail_w, ctx);
@@ -633,6 +730,7 @@ fn collect_inline_block(
             let probe_avail = max_avail.max(100_000.0);
             let mut probe_items = Vec::new();
             let mut probe_links = Vec::new();
+            let mut probe_hits = Vec::new();
             layout_block_contents(
                 node,
                 style,
@@ -643,6 +741,7 @@ fn collect_inline_block(
                 ctx,
                 &mut probe_items,
                 &mut probe_links,
+                &mut probe_hits,
             );
             let natural = content_extent(&probe_items, &probe_links);
             let mut bw = natural + bp_h;
@@ -663,6 +762,7 @@ fn collect_inline_block(
     let content_w = (border_w - bp_h).max(0.0);
     let mut inner_items = Vec::new();
     let mut inner_links = Vec::new();
+    let mut inner_hits = Vec::new();
     let natural_h = layout_block_contents(
         node,
         style,
@@ -673,6 +773,7 @@ fn collect_inline_block(
         ctx,
         &mut inner_items,
         &mut inner_links,
+        &mut inner_hits,
     );
     let mut content_h = style.height.unwrap_or(natural_h);
     if let Some(min) = style.min_height {
@@ -694,7 +795,9 @@ fn collect_inline_block(
         h: border_h,
         items,
         links: inner_links,
+        hits: inner_hits,
         link: link_owned,
+        node: node.clone(),
     });
 }
 
@@ -720,11 +823,13 @@ enum Tok {
         text: String,
         style: TextStyle,
         link: Option<String>,
+        node: Handle,
         nowrap: bool,
     },
     Space {
         style: TextStyle,
         link: Option<String>,
+        node: Handle,
     },
     Break,
     Image {
@@ -732,19 +837,23 @@ enum Tok {
         w: f32,
         h: f32,
         link: Option<String>,
+        node: Handle,
     },
     Box {
         w: f32,
         h: f32,
         bg: Color,
         link: Option<String>,
+        node: Handle,
     },
     Block {
         w: f32,
         h: f32,
         items: Vec<DisplayItem>,
         links: Vec<LinkRect>,
+        hits: Vec<HitBox>,
         link: Option<String>,
+        node: Handle,
     },
 }
 
@@ -753,12 +862,57 @@ fn tokenize(items: Vec<InlineItem>) -> Vec<Tok> {
     for item in items {
         match item {
             InlineItem::Break => toks.push(Tok::Break),
-            InlineItem::Image { image, w, h, link } => toks.push(Tok::Image { image, w, h, link }),
-            InlineItem::Box { w, h, bg, link } => toks.push(Tok::Box { w, h, bg, link }),
-            InlineItem::Block { w, h, items, links, link } => {
-                toks.push(Tok::Block { w, h, items, links, link })
-            }
-            InlineItem::Text { text, style, link, pre, nowrap } => {
+            InlineItem::Image {
+                image,
+                w,
+                h,
+                link,
+                node,
+            } => toks.push(Tok::Image {
+                image,
+                w,
+                h,
+                link,
+                node,
+            }),
+            InlineItem::Box {
+                w,
+                h,
+                bg,
+                link,
+                node,
+            } => toks.push(Tok::Box {
+                w,
+                h,
+                bg,
+                link,
+                node,
+            }),
+            InlineItem::Block {
+                w,
+                h,
+                items,
+                links,
+                hits,
+                link,
+                node,
+            } => toks.push(Tok::Block {
+                w,
+                h,
+                items,
+                links,
+                hits,
+                link,
+                node,
+            }),
+            InlineItem::Text {
+                text,
+                style,
+                link,
+                node,
+                pre,
+                nowrap,
+            } => {
                 if pre {
                     let mut rest: &str = &text;
                     while !rest.is_empty() {
@@ -769,6 +923,7 @@ fn tokenize(items: Vec<InlineItem>) -> Vec<Tok> {
                                         text: rest[..i].to_string(),
                                         style: style.clone(),
                                         link: link.clone(),
+                                        node: node.clone(),
                                         nowrap: true,
                                     });
                                 }
@@ -780,6 +935,7 @@ fn tokenize(items: Vec<InlineItem>) -> Vec<Tok> {
                                     text: rest.to_string(),
                                     style: style.clone(),
                                     link: link.clone(),
+                                    node: node.clone(),
                                     nowrap: true,
                                 });
                                 rest = "";
@@ -796,6 +952,7 @@ fn tokenize(items: Vec<InlineItem>) -> Vec<Tok> {
                                 text: (*part).to_string(),
                                 style: style.clone(),
                                 link: link.clone(),
+                                node: node.clone(),
                                 nowrap,
                             });
                         }
@@ -803,6 +960,7 @@ fn tokenize(items: Vec<InlineItem>) -> Vec<Tok> {
                             toks.push(Tok::Space {
                                 style: style.clone(),
                                 link: link.clone(),
+                                node: node.clone(),
                             });
                         }
                     }
@@ -841,24 +999,29 @@ enum PieceKind {
         text: String,
         style: TextStyle,
         link: Option<String>,
+        node: Handle,
     },
     Image {
         image: Arc<DecodedImage>,
         w: f32,
         h: f32,
         link: Option<String>,
+        node: Handle,
     },
     Box {
         w: f32,
         h: f32,
         bg: Color,
         link: Option<String>,
+        node: Handle,
     },
     Block {
         h: f32,
         items: Vec<DisplayItem>,
         links: Vec<LinkRect>,
+        hits: Vec<HitBox>,
         link: Option<String>,
+        node: Handle,
     },
 }
 
@@ -905,6 +1068,7 @@ fn layout_inline(
     ctx: &Ctx,
     items_out: &mut Vec<DisplayItem>,
     links: &mut Vec<LinkRect>,
+    hits: &mut Vec<HitBox>,
 ) -> f32 {
     let fonts = ctx.fonts;
     let max_width = max_width.max(1.0);
@@ -916,7 +1080,7 @@ fn layout_inline(
     for tok in toks {
         match tok {
             Tok::Break => lines.push(std::mem::take(&mut cur)),
-            Tok::Space { style, link } => {
+            Tok::Space { style, link, node } => {
                 if cur.pieces.is_empty() {
                     continue;
                 }
@@ -928,10 +1092,17 @@ fn layout_inline(
                         text: " ".to_string(),
                         style,
                         link,
+                        node,
                     },
                 );
             }
-            Tok::Word { text, style, link, nowrap } => {
+            Tok::Word {
+                text,
+                style,
+                link,
+                node,
+                nowrap,
+            } => {
                 let w = fonts.text_width(style.font, style.size, &text);
                 if !nowrap && !cur.pieces.is_empty() && cur.width + w > max_width {
                     trim_trailing_space(&mut cur);
@@ -951,6 +1122,7 @@ fn layout_inline(
                                 text: chunk,
                                 style: style.clone(),
                                 link: link.clone(),
+                                node: node.clone(),
                             },
                         );
                     }
@@ -962,30 +1134,82 @@ fn layout_inline(
                             text,
                             style,
                             link,
+                            node,
                         },
                     );
                 }
             }
-            Tok::Image { image, w, h, link } => {
+            Tok::Image {
+                image,
+                w,
+                h,
+                link,
+                node,
+            } => {
                 if !cur.pieces.is_empty() && cur.width + w > max_width {
                     trim_trailing_space(&mut cur);
                     lines.push(std::mem::take(&mut cur));
                 }
-                push_piece(&mut cur, w, PieceKind::Image { image, w, h, link });
+                push_piece(
+                    &mut cur,
+                    w,
+                    PieceKind::Image {
+                        image,
+                        w,
+                        h,
+                        link,
+                        node,
+                    },
+                );
             }
-            Tok::Box { w, h, bg, link } => {
+            Tok::Box {
+                w,
+                h,
+                bg,
+                link,
+                node,
+            } => {
                 if !cur.pieces.is_empty() && cur.width + w > max_width {
                     trim_trailing_space(&mut cur);
                     lines.push(std::mem::take(&mut cur));
                 }
-                push_piece(&mut cur, w, PieceKind::Box { w, h, bg, link });
+                push_piece(
+                    &mut cur,
+                    w,
+                    PieceKind::Box {
+                        w,
+                        h,
+                        bg,
+                        link,
+                        node,
+                    },
+                );
             }
-            Tok::Block { w, h, items, links, link } => {
+            Tok::Block {
+                w,
+                h,
+                items,
+                links,
+                hits,
+                link,
+                node,
+            } => {
                 if !cur.pieces.is_empty() && cur.width + w > max_width {
                     trim_trailing_space(&mut cur);
                     lines.push(std::mem::take(&mut cur));
                 }
-                push_piece(&mut cur, w, PieceKind::Block { h, items, links, link });
+                push_piece(
+                    &mut cur,
+                    w,
+                    PieceKind::Block {
+                        h,
+                        items,
+                        links,
+                        hits,
+                        link,
+                        node,
+                    },
+                );
             }
         }
     }
@@ -1010,7 +1234,9 @@ fn layout_inline(
                     height = height.max(fonts.line_height(style.font, style.size));
                     ascent = ascent.max(fonts.ascent(style.font, style.size));
                 }
-                PieceKind::Image { h, .. } | PieceKind::Box { h, .. } | PieceKind::Block { h, .. } => {
+                PieceKind::Image { h, .. }
+                | PieceKind::Box { h, .. }
+                | PieceKind::Block { h, .. } => {
                     ascent = ascent.max(*h);
                     height = height.max(*h + 4.0);
                 }
@@ -1031,13 +1257,25 @@ fn layout_inline(
         for p in &line.pieces {
             let px = x + offset + p.x;
             match &p.kind {
-                PieceKind::Text { text, style, link } => {
+                PieceKind::Text {
+                    text,
+                    style,
+                    link,
+                    node,
+                } => {
                     items_out.push(DisplayItem::Glyphs {
                         x: px,
                         baseline,
                         text: text.clone(),
                         style: style.clone(),
                         width: p.w,
+                    });
+                    hits.push(HitBox {
+                        node: node.clone(),
+                        x: px,
+                        y: baseline - ascent,
+                        w: p.w,
+                        h: height,
                     });
                     if let Some(url) = link {
                         links.push(LinkRect {
@@ -1049,7 +1287,13 @@ fn layout_inline(
                         });
                     }
                 }
-                PieceKind::Image { image, w, h, link } => {
+                PieceKind::Image {
+                    image,
+                    w,
+                    h,
+                    link,
+                    node,
+                } => {
                     let iy = baseline - *h;
                     items_out.push(DisplayItem::Image {
                         x: px,
@@ -1057,6 +1301,13 @@ fn layout_inline(
                         w: *w,
                         h: *h,
                         image: image.clone(),
+                    });
+                    hits.push(HitBox {
+                        node: node.clone(),
+                        x: px,
+                        y: iy,
+                        w: *w,
+                        h: *h,
                     });
                     if let Some(url) = link {
                         links.push(LinkRect {
@@ -1068,7 +1319,13 @@ fn layout_inline(
                         });
                     }
                 }
-                PieceKind::Box { w, h, bg, link } => {
+                PieceKind::Box {
+                    w,
+                    h,
+                    bg,
+                    link,
+                    node,
+                } => {
                     let by = baseline - *h;
                     items_out.push(DisplayItem::Rect {
                         x: px,
@@ -1076,6 +1333,13 @@ fn layout_inline(
                         w: *w,
                         h: *h,
                         color: *bg,
+                    });
+                    hits.push(HitBox {
+                        node: node.clone(),
+                        x: px,
+                        y: by,
+                        w: *w,
+                        h: *h,
                     });
                     if let Some(url) = link {
                         links.push(LinkRect {
@@ -1087,10 +1351,30 @@ fn layout_inline(
                         });
                     }
                 }
-                PieceKind::Block { h, items, links: block_links, link } => {
+                PieceKind::Block {
+                    h,
+                    items,
+                    links: block_links,
+                    hits: block_hits,
+                    link,
+                    node,
+                } => {
                     let by = baseline - *h;
                     for it in items {
                         items_out.push(shift_item(it, px, by));
+                    }
+                    hits.push(HitBox {
+                        node: node.clone(),
+                        x: px,
+                        y: by,
+                        w: p.w,
+                        h: *h,
+                    });
+                    for hb in block_hits {
+                        let mut shifted = hb.clone();
+                        shifted.x += px;
+                        shifted.y += by;
+                        hits.push(shifted);
                     }
                     for l in block_links {
                         let mut shifted = l.clone();
