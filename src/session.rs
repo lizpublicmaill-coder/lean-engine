@@ -1840,6 +1840,27 @@ impl View {
         bytes
     }
 
+    /// Query the live JS timer queue so a shell can drive [`View::advance_time`]
+    /// adaptively instead of on a fixed cadence. Returns `(count, ms_until_next)`
+    /// where `count` is the number of pending (non‑cancelled) timers and
+    /// `ms_until_next` is the delay to the next due timer; when nothing is
+    /// pending (or the view has no live runtime) it returns `(0, u32::MAX)`,
+    /// which means the shell may stop polling.
+    pub fn pending_timers(&self) -> (usize, u32) {
+        let inner = self.inner.borrow();
+        match inner.js.as_ref() {
+            Some(js) => {
+                let count = js.pending_timer_count();
+                if count == 0 {
+                    (0, u32::MAX)
+                } else {
+                    (count, js.next_timer_in_ms())
+                }
+            }
+            None => (0, u32::MAX),
+        }
+    }
+
     /// `true` when the user typed into a text-like input, textarea or
     /// `contenteditable` element (script-assigned values do not count).
     pub fn has_unsaved_input(&self) -> bool {

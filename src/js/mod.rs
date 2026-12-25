@@ -193,6 +193,38 @@ impl JsRuntime {
             }
         })
     }
+
+    /// Number of pending (non‑cancelled) JS timers. `0` when the runtime has
+    /// nothing scheduled or the helper is absent.
+    pub(crate) fn pending_timer_count(&self) -> usize {
+        let n = self.context.with(|ctx| {
+            let source =
+                "(function(){var L=globalThis.__lean;return (L&&typeof L.pendingTimers==='function')?L.pendingTimers():0;})()";
+            match ctx.eval::<i32, _>(source).catch(&ctx) {
+                Ok(v) => v.max(0),
+                Err(_) => 0,
+            }
+        });
+        n as usize
+    }
+
+    /// Milliseconds until the next pending timer fires; `u32::MAX` when
+    /// nothing is pending (or the runtime is absent).
+    pub(crate) fn next_timer_in_ms(&self) -> u32 {
+        let n = self.context.with(|ctx| {
+            let source =
+                "(function(){var L=globalThis.__lean;return (L&&typeof L.nextTimerInMs==='function')?L.nextTimerInMs():-1;})()";
+            match ctx.eval::<i32, _>(source).catch(&ctx) {
+                Ok(v) => v,
+                Err(_) => -1,
+            }
+        });
+        if n < 0 {
+            u32::MAX
+        } else {
+            n.min(u32::MAX as i32) as u32
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
