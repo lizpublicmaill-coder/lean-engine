@@ -1551,13 +1551,20 @@ impl View {
             index.min(inner.history.len() - 1)
         };
         inner.drop_content();
-        if let Some(entry) = inner.history.get(inner.history_index) {
-            inner.url = entry.url.clone();
-            inner.title = entry.title.clone();
-        } else {
-            inner.url = String::new();
-            inner.title = String::new();
-            inner.favicon = String::new();
+        let entry = inner
+            .history
+            .get(inner.history_index)
+            .map(|e| (e.url.clone(), e.title.clone()));
+        match entry {
+            Some((url, title)) => {
+                inner.url = url;
+                inner.title = title;
+            }
+            None => {
+                inner.url.clear();
+                inner.title.clear();
+                inner.favicon.clear();
+            }
         }
         inner.emit_url_changed();
     }

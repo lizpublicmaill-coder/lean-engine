@@ -1189,7 +1189,8 @@ pub fn install<'js>(ctx: &Ctx<'js>, state: &Rc<RefCell<JsState>>) -> rquickjs::R
                     Some(u) => u,
                     None => return String::new(),
                 };
-                jar.borrow().header_for(url, false)
+                let value = jar.borrow().header_for(url, false);
+                value
             })?,
         )?;
     }

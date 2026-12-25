@@ -159,7 +159,7 @@ impl JsRuntime {
         let source = format!("__lean.tick({ms})");
         self.context.with(|ctx| {
             self.begin();
-            let value = match ctx.eval::<i32, _>(&source).catch(&ctx) {
+            let value = match ctx.eval::<i32, _>(source.as_str()).catch(&ctx) {
                 Ok(n) => n.max(0) as usize,
                 Err(caught) => {
                     let mut msg = describe_caught(caught);
@@ -459,24 +459,26 @@ pub(crate) fn start_document(
 
     let output = {
         let st = state.borrow();
+        let local_storage: Vec<(String, String)> = st
+            .local
+            .borrow()
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        let session_storage: Vec<(String, String)> = st
+            .session
+            .borrow()
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
         ScriptOutput {
             scripts_run,
             errors: st.errors.clone(),
             console: st.console.clone(),
             timers_run,
             fetch_count: st.fetch_count,
-            local_storage: st
-                .local
-                .borrow()
-                .iter()
-                .map(|(k, v)| (k.clone(), v.clone()))
-                .collect(),
-            session_storage: st
-                .session
-                .borrow()
-                .iter()
-                .map(|(k, v)| (k.clone(), v.clone()))
-                .collect(),
+            local_storage,
+            session_storage,
             dialogs: st.dialogs.clone(),
         }
     };
