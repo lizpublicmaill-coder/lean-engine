@@ -177,6 +177,22 @@ impl JsRuntime {
             value
         })
     }
+
+    /// Query whether the shell has requested engine stop (via `Engine::stop()`).
+    /// Returns `true` if `L.stopRequested` is set, `false` otherwise.
+    pub(crate) fn stop_requested(&self) -> bool {
+        let source = "__lean.stopRequested";
+        self.context.with(|ctx| {
+            self.begin();
+            let value = ctx.eval::<bool, _>(source).catch(&ctx);
+            self.clear_deadline();
+            // If eval returns an error (e.g. undefined), treat as false.
+            match value {
+                Ok(b) => b,
+                Err(_) => false,
+            }
+        })
+    }
 }
 
 // ---------------------------------------------------------------------------

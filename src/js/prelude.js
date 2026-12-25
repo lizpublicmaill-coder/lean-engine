@@ -3320,16 +3320,16 @@
     return n;
   };
 
-  // Viewport width in CSS pixels.
-  let viewportWidth = (function () {
-    // Heuristic: use the smaller of window.innerWidth and window.outerWidth,
-    // clamped to a reasonable range for lean-engine's CSS pixel model.
+  // Viewport width in CSS pixels, evaluated dynamically each time parseCssWidthQuery
+  // (and thereby window.matchMedia) is called, so CSS width media queries reflect
+  // the actual current viewport rather than a stale snapshot.
+  function viewportWidth() {
     const w = Math.min(
       typeof window.innerWidth === 'number' ? window.innerWidth : 0,
       typeof window.outerWidth === 'number' ? window.outerWidth : 0
     );
     return w.clamp(0, 8192);
-  })();
+  }
 
   function parseCssWidthQuery(query) {
     // Parse a CSS width query like "(min-width: Npx)", "(max-width: Npx)",
@@ -3358,10 +3358,10 @@
     if (orientation === 'orientation:portrait') isPortrait = true;
     if (orientation === 'orientation:landscape') isLandscape = true;
 
-    // Check the query
+    // Check the query against the current viewport width
     let matches = true;
-    if (minW !== null && viewportWidth < minW) matches = false;
-    if (maxW !== null && viewportWidth > maxW) matches = false;
+    if (minW !== null && viewportWidth() < minW) matches = false;
+    if (maxW !== null && viewportWidth() > maxW) matches = false;
     if (notComposed && !isPortrait && !isLandscape) {
       // If no orientation specified, just check width
     }
@@ -3374,7 +3374,49 @@
   }
 
   window.matchMedia = function (query) {
-    const matches = parseCssWidthQuery(query);
+    // Dynamically read viewport width for each call so matchMedia evaluates
+    // against the actual current viewport, not a stale cached value.
+    const w = Math.min(
+      typeof window.innerWidth === 'number' ? window.innerWidth : 0,
+      typeof window.outerWidth === 'number' ? window.outerWidth : 0
+    );
+    const viewportWidth = w.clamp(0, 8192);
+
+    // Temporarily override the module-level viewportWidth for this call
+    const prevViewportWidth = viewportWidth;
+    // We can't change the const, so re-evaluate parseCssWidthQuery inline
+    // with the dynamic width. To avoid duplicating the function logic, we
+    // re-parse using a closure approach: compute matches right here.
+    const normalized = query.trim().toLowerCase();
+    const parts = normalized.split(/\s+/);
+    let minW = null, maxW = null, orientation = null, notComposed = true;
+    for (let i = 0; i < parts.length; i++) {
+      const p = parts[i];
+      if (p === 'and' || p === 'not') {
+        if (p === 'not') notComposed = false;
+        continue;
+      }
+      const m = p.match(/^\((min|max)-width:\s*(\d+)px\)$/);
+      if (m) {
+        if (m[1] === 'min') minW = parseInt(m[2]);
+        else maxW = parseInt(m[2]);
+      } else if (p === 'orientation:portrait' || p === 'orientation:landscape') {
+        orientation = p;
+      }
+    }
+    let matches = true;
+    if (minW !== null && viewportWidth < minW) matches = false;
+    if (maxW !== null && viewportWidth > maxW) matches = false;
+    if (notComposed && !isPortrait && !isLandscape) {
+      // no orientation specified, just check width
+    }
+    let isPortrait = false, isLandscape = false;
+    if (orientation === 'orientation:portrait') isPortrait = true;
+    if (orientation === 'orientation:landscape') isLandscape = true;
+    if (orientation) {
+      if (orientation === 'orientation:portrait' && !isPortrait) matches = false;
+      if (orientation === 'orientation:landscape' && !isLandscape) matches = false;
+    }
     return {
       matches,
       media: query,
