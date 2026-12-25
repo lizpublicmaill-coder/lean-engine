@@ -146,21 +146,46 @@ impl Drop for TestServer {
 }
 
 fn handle_conn<F: Fn(&Req) -> Resp>(mut stream: TcpStream, handler: &F, log: &Mutex<Vec<Req>>) {
+    // The listener is non-blocking; make sure the accepted socket blocks for
+    // the request bytes instead of racing an immediate `WouldBlock`.
+    let _ = stream.set_nonblocking(false);
     let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
     let mut buf = Vec::new();
     let mut tmp = [0u8; 1024];
+    let mut retries = 0u32;
     loop {
         if buf.windows(4).any(|w| w == b"\r\n\r\n") {
             break;
         }
         match stream.read(&mut tmp) {
-            Ok(0) => break,
+            Ok(0) => {
+                retries += 1;
+                if retries > 100 {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(1));
+            }
             Ok(n) => {
+                retries = 0;
                 buf.extend_from_slice(&tmp[..n]);
                 if buf.len() > 65536 {
                     break;
                 }
+            }
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock
+                        | std::io::ErrorKind::TimedOut
+                        | std::io::ErrorKind::Interrupted
+                ) =>
+            {
+                retries += 1;
+                if retries > 100 {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(1));
             }
             Err(_) => break,
         }
