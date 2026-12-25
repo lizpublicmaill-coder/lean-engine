@@ -4,11 +4,14 @@ A lightweight browser engine written in Rust: fetch → HTML → DOM → JS → 
 Built and tested entirely on GitHub Actions (`windows-latest`); the resulting `lean-engine.exe` and rendered
 pages are attached to every CI run as artifacts.
 
-**Status: M3 (JavaScript) done.** It loads a page over HTTP(S) or from disk, parses it with html5ever, runs its
-scripts in an embedded QuickJS runtime, applies user-agent defaults plus author CSS, lays out block and inline
-content with word wrapping, script font fallback and local images, and paints the viewport to a PNG. On Windows
-the same pipeline can be shown in a native window (`lean-engine view`). Scripts run once at load time; a live event
-loop driven by viewer input arrives in M4 — see [Roadmap](#roadmap).
+**Status: M4 (Engine API + session semantics) done on branch `m4-engine-api`** (CI green, not yet merged to
+`main`). It loads a page over HTTP(S) or from disk, parses it with html5ever, runs its scripts in an embedded
+QuickJS runtime, applies user-agent defaults plus author CSS, lays out block and inline content with word
+wrapping, script font fallback and local images, and paints the viewport to a PNG. On Windows the same pipeline
+can be shown in a native window (`lean-engine view`). M4 adds the long-lived `Engine` / `Session` / `View` API
+with events, history, cookies/cache, session storage, live JS timers, freeze/discard and trusted input — see
+[Engine API (M4)](#engine-api--session-semantics-m4), [`docs/m4-engine-api.md`](docs/m4-engine-api.md) and
+[`docs/shell-integration.md`](docs/shell-integration.md).
 
 ### CSS support (M2)
 
@@ -83,6 +86,18 @@ CORS or cookies), `XMLHttpRequest`, `MutationObserver`, `iframe`, `document.writ
 document render), script timeouts or watchdogs beyond the memory limit, and structured error stacks (CSS, DOM and
 JS errors are reported as messages only).
 
+### Engine API + session semantics (M4)
+
+- **Handles**: `Engine` (sessions, views, event queue) → `Session` (cookie jar, HTTP cache, shared `localStorage`) → `View` (history, document, live QuickJS runtime, layout/paint, input). Cheap/cloneable `Rc<RefCell>` handles, single-threaded.
+- **Events**: `Engine::poll_events()` drains FIFO `EngineEvent::{Loading, UrlChanged, TitleChanged, FaviconChanged, Crashed}` values tagged with `ViewId` (`Loading(Started)` → `UrlChanged` → `TitleChanged` → `FaviconChanged` → `Loading(Stopped)`).
+- **View lifecycle**: `navigate`, `load_html`, `back`/`forward`/`reload`/`stop`, `history`/`history_index`/`restore_history`, `discard`/`restore`, `freeze`/`resume`, `set_bounds`/`bounds`/`set_visible`, `focus`/`blur`, `set_scroll`/`scroll_by`, `capture_png`/`snapshot`/`rendered`, `advance_time`, `memory_usage`, `has_unsaved_input`.
+- **Input**: `mouse_move`/`mouse_down`/`mouse_up`/`click`, `key_down`, `input_text` using layout hit boxes; trusted DOM events, form controls (inputs, textarea, select, checkbox/radio, labels, contenteditable), focus/Tab/Enter submission, and JS `location`/`history` navigation.
+- **Session semantics**: cookies (`Set-Cookie`/`Cookie` on main documents, scripts and `fetch`; HttpOnly hidden from `document.cookie`), fresh-only HTTP cache (`Cache-Control: max-age`/`Expires`; bypass on reload/cookie-bearing requests), `localStorage` shared per session + origin, `sessionStorage` per view (cleared by `discard()`).
+- **Security**: http/https pages cannot read `file:` URLs (fetch, scripts, images, redirects); endless scripts are interrupted by a 2000 ms time limit.
+- **Crash isolation**: runtime/context creation failure emits `Crashed { reason }` and the view still renders its HTML without JS (tested with a tiny JS heap).
+
+**Not implemented in M4**: async loads/wakeup (`stop()` is a no-op), subresource cookies/cache for CSS/images, form `POST`/file uploads/caret movement/IME composition/clipboard, `window.open`, downloads, permission prompts, `beforeunload`; JS-level crash isolation only (no per-view process/thread, no sandboxing); no DPR/device-pixel buffers; the native viewer has not yet been ported onto `Engine`/`View`.
+
 ## Usage
 
 ```powershell
@@ -141,6 +156,9 @@ src/text.rs    font loading (fontdue), measuring, line metrics
 src/layout.rs  box model, block flow + inline formatting contexts, inline-blocks, images, link rects
 src/paint.rs   RGBA canvas, alpha blending, glyphs, image scaling, PNG encoding
 src/engine.rs  render_source / render_url / render_file -> Rendered { png, rgba, title, text, links, ... }
+src/session.rs Engine / Session / View: events, history, lifecycle, cookies/cache/storage, input, snapshots
+src/cache.rs   per-session fresh-only HTTP cache
+src/cookies.rs per-session cookie jar (parsing, matching, HttpOnly, document.cookie)
 src/viewer.rs  ViewerModel: history, scrolling, link clicks, resize (headless-testable)
 src/viewer_win32.rs  Win32 window, message loop, mouse/keyboard input, DIB blit
 src/main.rs    CLI: fetch | dom | render | view | version
@@ -157,14 +175,16 @@ Plain data flows between stages: `Document` → (scripts mutate the DOM) → `St
 | M1 | Fetch → DOM → block/inline layout → PNG | done |
 | M2 | CSS: selectors, cascade, colours, backgrounds, borders, spacing, media queries | done (tables degrade to inline-block cells; see limitations above) |
 | M3 | JavaScript (QuickJS), DOM bindings, events, fetch, storage | done (load-time scripts only; see JavaScript (M3) above) |
-| M4 | Engine API + session semantics: views, history, cookies/cache, freeze/discard, memory accounting | next |
-| M5 | Ad/tracker filter engine (host list + EasyList network/cosmetic rules) | planned |
+| M4 | Engine API + session semantics: views, history, cookies/cache, freeze/discard, memory accounting | done on branch `m4-engine-api` (CI green; awaiting merge to `main`) |
+| M5 | Ad/tracker filter engine (host list + EasyList network/cosmetic rules) | next |
 | M6 | Extension runtime: manifests, content scripts, `chrome.*` APIs, DNR | planned |
 | M7 | Viewer window, input, scrolling, devtools | minimal viewer done; address bar, tabs, devtools next |
 
 Details and rationale are in [`docs/decisions.md`](docs/decisions.md); the M3 JavaScript design and internal
-contract is [`docs/m3-js-contract.md`](docs/m3-js-contract.md); the contract the browser shell will use is sketched
-in [`docs/engine-api.md`](docs/engine-api.md).
+contract is [`docs/m3-js-contract.md`](docs/m3-js-contract.md); the M4 shell API contract is
+[`docs/m4-engine-api.md`](docs/m4-engine-api.md) and the native shell integration guide (pixels, threading,
+events, input, crash isolation, sandboxing blockers) is [`docs/shell-integration.md`](docs/shell-integration.md);
+[`docs/engine-api.md`](docs/engine-api.md) is the original API sketch.
 
 ## License
 

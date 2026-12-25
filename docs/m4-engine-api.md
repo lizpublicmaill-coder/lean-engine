@@ -66,7 +66,7 @@ Viewport size, clamped to 1..=8192. Default 1280x800.
 | `advance_time(ms)` | Advance the virtual JS clock by `ms`, run due timers (cap 256 per call), drain promise jobs, process navigation/DOM changes. Returns `true` when the frame/title/URL changed. Ignored while frozen or discarded. |
 | `memory_usage()` | Engine-attributable bytes for this view (JS heap via QuickJS `memory_usage`, DOM estimate, source, frame pixels/PNG/layout). Drops sharply after `discard()`. |
 | `has_unsaved_input()` | `true` when the user typed into a text-like input, textarea or `contenteditable` element (script-assigned values do not count). |
-| `set_crashed_for_test` / crash path | Runtime/context creation failure emits `Crashed { reason }`; the view still renders its HTML without JS. |
+| `set_crashed_for_test` / crash path | Runtime/context creation failure (e.g. `js_heap_max` too small) emits `Crashed { reason }`; the view still renders its HTML without JS. |
 
 ### Events (`EngineEvent`)
 

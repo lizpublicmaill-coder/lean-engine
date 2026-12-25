@@ -1,8 +1,9 @@
 # Native Shell Integration for lean-engine (M4)
 
 *Documentation for a shell author writing a native Windows Rust app that links the
-`lean_engine` crate. All descriptions reflect the M4 contract as of the local
-uncommitted work in `docs/m4-engine-api.md`. Gaps are marked `M4 gap / M5 work`.*
+`lean_engine` crate. Descriptions reflect the M4 contract in `docs/m4-engine-api.md`
+as implemented on branch `m4-engine-api` and verified on CI (all tests green,
+Windows artifact uploaded). Gaps are marked `M4 gap / M5 work`.*
 
 ---
 
@@ -72,7 +73,7 @@ let view_b = session_b.create_view(ViewOptions { width: 1024, height: 768 });
 
 ---
 
-## 3. EVENTS & TIMERS WITHOUT BUSY POLLING
+## 3. EVENTS & TIMERS (POLLING MODEL)
 
 M4 loads are **synchronous**. After every API call that may queue events, the shell
 must call `Engine::poll_events()` to drain the FIFO queue. Events carry the
@@ -80,8 +81,8 @@ must call `Engine::poll_events()` to drain the FIFO queue. Events carry the
 
 | Event               | When                                            |
 |---------------------|--------------------------------------------------|
-| `Loading { view, … }`      | Around every load (navigate, back/forward, reload) |
-| `UrlChanged { view, … }`   | After a commit, error page, history restore      |
+| `Loading { view, … }`      | Around every load (navigate, back/forward, reload, restore, JS navigation) |
+| `UrlChanged { view, … }`   | After a commit, error page, history restore, pushState/replaceState, hash change |
 | `TitleChanged { view, … }` | Whenever `document.title` changes (from script)  |
 | `FaviconChanged { view, … }` | When `<link rel="icon">` URL resolved          |
 | `Crashed { view, reason }` | JS runtime/context creation failure            |
@@ -93,9 +94,12 @@ must call `Engine::poll_events()` to drain the FIFO queue. Events carry the
   sufficient to fire due `setTimeout`/`setInterval`.
 - **16 ms when animations/timers are pending** — to keep the JS clock in step with
   animation frames and timers.
+- One call runs at most **256** due timer callbacks (call again for more), and
+  returns `true` when the frame, title or URL changed. Timers, `advance_time`
+  and input are ignored while the view is frozen or discarded.
 
 ```rust
-// Shell main loop (pseudo‑code):
+// Shell main loop (pseudo-code):
 loop {
     // 1. Service OS messages, etc.
 
@@ -104,11 +108,11 @@ loop {
         // update UI state (address bar, spinner, etc.)
     }
 
-    // 3. Advance the virtual JS clock. Use a sensible cadence:
-    //    - If the view has pending timers or animations, use 16 ms.
-    //    - Otherwise, 1 s is enough to drain due timeouts.
-    let tick_ms = view.pending_timers() ? 16 : 1000;
-    if view.advance_time(tick_ms) {
+    // 3. Advance the virtual JS clock. The shell picks the cadence (M4 has no
+    //    "pending timers" query): 16 ms while an animation/countdown is visible,
+    //    otherwise the elapsed wall-clock time (or 1000 ms).
+    //    One call runs at most 256 due timer callbacks.
+    if active_view.advance_time(elapsed_ms) {
         // frame/title/URL changed; repaint the surface
     }
 }
@@ -145,9 +149,10 @@ editable and fires `input`. **No composition events yet** — text is plain inse
 ### Mouse
 `mouse_move(x, y)`, `mouse_down(x, y)`, `mouse_up(x, y)`, `click(x, y)`.
 Hit‑testing over `hits` as described above. `click` is a full trusted click:
-`mousedown`, focus default action (toggle checkbox/radio, follow link if not
-default‑prevented), `mouseup`, `click`, then if not default‑prevented: submit/reset
-button, label activation, or link navigation.
+`mousedown`, focus default action (focusable target becomes
+`document.activeElement`), checkbox/radio toggle (fires `input` + `change`),
+`mouseup`, `click`, then if not default‑prevented: submit/reset button, label
+activation, or link navigation.
 
 ### Wheel
 Map to `set_scroll(y)` / `scroll_by(dy)` — the engine clamps to
