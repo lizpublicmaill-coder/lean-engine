@@ -14,6 +14,7 @@ use std::time::Duration;
 use lean_engine::{
     Engine, EngineConfig, EngineEvent, HistoryEntry, LoadingState, View, ViewId, ViewOptions,
 };
+use url::Url;
 
 // ---------------------------------------------------------------------------
 // Local test HTTP server
