@@ -3328,7 +3328,7 @@
       typeof window.innerWidth === 'number' ? window.innerWidth : 0,
       typeof window.outerWidth === 'number' ? window.outerWidth : 0
     );
-    return w.clamp(0, 8192);
+    return Math.max(0, Math.min(w, 8192));
   }
 
   function parseCssWidthQuery(query) {

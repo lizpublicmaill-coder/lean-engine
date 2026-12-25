@@ -588,6 +588,35 @@ fn collect_inline(
             return;
         }
         "input" | "button" | "select" | "textarea" => {
+            // Determine the displayed text for this form control.
+            let displayed_text = match dom::tag_of(node).map(String::from_utf8_lossy) {
+                Some(tag) => {
+                    let tag = tag.trim().to_lowercase();
+                    // For <button> elements, the label is child text content.
+                    if tag == "button" {
+                        // Collect child text nodes; take the first non-empty one.
+                        if let Some(text) = node.children.borrow()
+                            .iter()
+                            .find_map(|child| {
+                                if let crate::dom::NodeData::Text { contents } = &child.data {
+                                    let t = contents.borrow().trim().to_string();
+                                    if !t.is_empty() { Some(t) } else { None }
+                                } else { None }
+                            }) {
+                            text.to_string()
+                        } else {
+                            String::new()
+                        }
+                    } else {
+                        // For <input>, <textarea>, <select>: use the value attribute.
+                        dom::attr(node, "value")
+                            .unwrap_or_else(|| dom::attr(node, "defaultValue"))
+                            .unwrap_or_default()
+                    }
+                }
+                None => String::new(),
+            };
+
             // Draw the background box so it sits underneath text and the caret.
             if let Some((w, h)) = style.replaced {
                 out.push(InlineItem::Box {
@@ -598,13 +627,11 @@ fn collect_inline(
                     node: node.clone(),
                 });
 
-                // Render the element's value attribute as visible text inside the box.
-                let val = dom::attr(node, "value")
-                    .unwrap_or_else(|| dom::attr(node, "defaultValue").unwrap_or_default());
-                if !val.is_empty() {
+                // Render the element's displayed text inside the box.
+                if !displayed_text.is_empty() {
                     let text_style = text_style(style);
                     let text_item = InlineItem::Text {
-                        text: val.clone(),
+                        text: displayed_text.clone(),
                         style: text_style,
                         link: link.map(|s| s.to_string()),
                         node: node.clone(),
@@ -613,9 +640,12 @@ fn collect_inline(
                     };
                     out.push(text_item);
                 }
+
                 // Draw a caret (vertical bar) on top of the text and background.
+                // Only draw caret when the element has displayed text, positioned at
+                // the middle-right of the box.
                 let caret_w = 1.5;
-                let caret_x = if val.is_empty() {
+                let caret_x = if displayed_text.is_empty() {
                     w / 2.0 - caret_w / 2.0
                 } else {
                     w - caret_w - 2.0
