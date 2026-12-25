@@ -26,7 +26,7 @@ jobs:
         run: cargo build --release --locked
 
       - name: Run tests
-        run: cargo test --release --locked
+        run: cargo test --release --locked --no-fail-fast
 
       - name: Show engine info
         run: ./target/release/lean-engine.exe version

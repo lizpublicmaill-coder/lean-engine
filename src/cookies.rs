@@ -353,7 +353,7 @@ mod tests {
         let now = 1_700_000_000;
         let c = parse_set_cookie(
             &u("http://example.com/app/page"),
-            "p=1; Path=/app; HttpOnly; Max-Age=60",
+            "p=1; Path=/app; HttpOnly; Max-Age=315360000",
             now,
         )
         .unwrap();
