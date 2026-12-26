@@ -320,13 +320,20 @@ pub(crate) fn session_fetch(
     url: &Url,
     max_bytes: usize,
 ) -> Result<(u16, Url, Vec<u8>), String> {
-    let (cookie_jar, http_cache) = {
+    let (cookie_jar, http_cache, initiator_site) = {
         let st = state.borrow();
-        (st.cookie_jar.clone(), st.http_cache.clone())
+        (
+            st.cookie_jar.clone(),
+            st.http_cache.clone(),
+            st.doc_url.as_ref().map(crate::cookies::site_of),
+        )
     };
     let cookie_hdr = cookie_jar
         .as_ref()
-        .map(|j| j.borrow().header_for(url, true))
+        .map(|j| {
+            j.borrow()
+                .header_for_request(url, true, initiator_site.as_deref(), false)
+        })
         .unwrap_or_default();
     let sent_cookie = !cookie_hdr.is_empty();
     // Cookie-carrying requests bypass the cache (their responses are personal

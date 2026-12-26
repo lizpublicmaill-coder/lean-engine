@@ -221,15 +221,33 @@ impl SessionNet {
 
     /// Fetch an `http(s)` resource with session cookies and the fresh-only
     /// cache. When `bypass_cache` is true (reload) the lookup is skipped but a
-    /// cacheable response still refreshes the cache.
+    /// cacheable response still refreshes the cache. No initiating document is
+    /// known here, so SameSite cookie filtering is not applied.
     pub fn fetch(
         &self,
         url: &Url,
         max_bytes: usize,
         bypass_cache: bool,
     ) -> Result<FetchResult, String> {
+        self.fetch_with_context(url, max_bytes, bypass_cache, None, false)
+    }
+
+    /// Like [`SessionNet::fetch`], but with the [`crate::cookies::site_of`]
+    /// value of the initiating document (`None` when unknown) and whether the
+    /// request is a top-level navigation, so SameSite rules can be enforced.
+    pub fn fetch_with_context(
+        &self,
+        url: &Url,
+        max_bytes: usize,
+        bypass_cache: bool,
+        initiator_site: Option<&str>,
+        top_level: bool,
+    ) -> Result<FetchResult, String> {
         let max_bytes = max_bytes.max(1);
-        let cookie_hdr = self.cookies.borrow().header_for(url, true);
+        let cookie_hdr =
+            self.cookies
+                .borrow()
+                .header_for_request(url, true, initiator_site, top_level);
         let sent_cookie = !cookie_hdr.is_empty();
         if !bypass_cache && !sent_cookie {
             if let Some(hit) = self.cache.borrow().lookup(url) {
@@ -280,7 +298,24 @@ impl SessionNet {
         content_type: &str,
         body: &[u8],
     ) -> Result<FetchResult, String> {
-        let cookie_hdr = self.cookies.borrow().header_for(url, true);
+        self.post_with_context(url, max_bytes, content_type, body, None, false)
+    }
+
+    /// Like [`SessionNet::post`], with SameSite context for the initiating
+    /// document (forms are top-level navigations).
+    pub fn post_with_context(
+        &self,
+        url: &Url,
+        max_bytes: usize,
+        content_type: &str,
+        body: &[u8],
+        initiator_site: Option<&str>,
+        top_level: bool,
+    ) -> Result<FetchResult, String> {
+        let cookie_hdr =
+            self.cookies
+                .borrow()
+                .header_for_request(url, true, initiator_site, top_level);
         let mut extra: Vec<(&str, &str)> = vec![("Content-Type", content_type)];
         if !cookie_hdr.is_empty() {
             extra.push(("Cookie", cookie_hdr.as_str()));
@@ -319,7 +354,12 @@ impl SessionNet {
                 }
                 Ok(bytes)
             }
-            "http" | "https" => Ok(self.fetch(url, max_bytes, false)?.body),
+            "http" | "https" => {
+                let initiator = doc_url.map(crate::cookies::site_of);
+                Ok(self
+                    .fetch_with_context(url, max_bytes, false, initiator.as_deref(), false)?
+                    .body)
+            }
             other => Err(format!("unsupported scheme: {other}")),
         }
     }

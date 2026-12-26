@@ -441,9 +441,22 @@ fn fetch_main(
     url: &Url,
     max_bytes: usize,
     bypass_cache: bool,
+    initiator_site: Option<&str>,
 ) -> Result<(u16, Url, Vec<u8>), String> {
-    let result = net.fetch(url, max_bytes.max(1), bypass_cache)?;
+    // Main-document loads are top-level navigations: SameSite=Lax cookies are
+    // sent on cross-site GET navigations, Strict ones are not.
+    let result =
+        net.fetch_with_context(url, max_bytes.max(1), bypass_cache, initiator_site, true)?;
     Ok((result.status, result.final_url, result.body))
+}
+
+/// The site of the view's current document, used as the initiator for
+/// SameSite checks. `None` for blank views and `about:blank` (no host).
+fn current_site_for_cookies(url: &str) -> Option<String> {
+    Url::parse(url)
+        .ok()
+        .filter(|u| u.host_str().map_or(false, |h| !h.is_empty()))
+        .map(|u| crate::cookies::site_of(&u))
 }
 
 fn blank_rendered(width: u32, height: u32, url: &str, title: &str, status: u16) -> Rendered {
@@ -927,8 +940,11 @@ impl ViewInner {
     fn load_url(&mut self, url: Url, mode: LoadMode, bypass_cache: bool, reset_scroll: bool) {
         self.emit_loading(LoadingState::Started);
         let max_doc = self.config.doc_size_max.max(1);
+        let initiator = current_site_for_cookies(&self.url);
         let outcome: Result<(u16, Url, Vec<u8>), String> = match url.scheme() {
-            "http" | "https" => fetch_main(&self.net, &url, max_doc, bypass_cache),
+            "http" | "https" => {
+                fetch_main(&self.net, &url, max_doc, bypass_cache, initiator.as_deref())
+            }
             "file" => {
                 let path = url
                     .to_file_path()
@@ -967,10 +983,18 @@ impl ViewInner {
     fn load_post_url(&mut self, url: Url, body: Vec<u8>, mode: LoadMode, reset_scroll: bool) {
         self.emit_loading(LoadingState::Started);
         let max_doc = self.config.doc_size_max.max(1);
+        let initiator = current_site_for_cookies(&self.url);
         let outcome: Result<(u16, Url, Vec<u8>), String> = match url.scheme() {
             "http" | "https" => self
                 .net
-                .post(&url, max_doc, "application/x-www-form-urlencoded", &body)
+                .post_with_context(
+                    &url,
+                    max_doc,
+                    "application/x-www-form-urlencoded",
+                    &body,
+                    initiator.as_deref(),
+                    true,
+                )
                 .map(|result| (result.status, result.final_url, result.body)),
             "file" => Err("POST is not supported for file: URLs".to_string()),
             other => Err(format!("unsupported scheme: {other}")),

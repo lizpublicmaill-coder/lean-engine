@@ -24,6 +24,7 @@ pub mod js;
 pub mod layout;
 pub mod net;
 pub mod paint;
+pub mod psl;
 pub mod selector;
 pub mod session;
 pub mod style;

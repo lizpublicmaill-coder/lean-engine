@@ -11,6 +11,21 @@ use url::Url;
 
 const MAX_COOKIES: usize = 512;
 
+/// SameSite attribute of a cookie (RFC 6265bis). Cookies without an explicit
+/// attribute default to `Lax`, matching current browsers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SameSite {
+    Strict,
+    Lax,
+    None,
+}
+
+impl Default for SameSite {
+    fn default() -> SameSite {
+        SameSite::Lax
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Cookie {
     pub name: String,
@@ -22,6 +37,7 @@ pub struct Cookie {
     pub path: String,
     pub secure: bool,
     pub http_only: bool,
+    pub samesite: SameSite,
     /// Unix seconds after which the cookie is invalid; `None` = session cookie.
     pub expires: Option<u64>,
 }
@@ -126,50 +142,24 @@ fn path_matches(cookie_path: &str, req_path: &str) -> bool {
     cookie_path.ends_with('/') || req_path.as_bytes().get(cookie_path.len()) == Some(&b'/')
 }
 
-/// Approximate public-suffix check for the `Domain` attribute. A server may
-/// not set a cookie for a bare TLD ("com") or for a well-known shared hosting
-/// suffix it does not own, which would let one site plant cookies for every
-/// other site under that suffix. (A full Public Suffix List is future work.)
+/// Public-suffix check backed by the embedded Public Suffix List: a server
+/// may not set a cookie for a bare TLD ("com") or any other public suffix
+/// ("co.uk", "github.io", ...), which would let one site plant cookies for
+/// every site under that suffix.
 fn is_public_suffix(d: &str) -> bool {
-    if !d.contains('.') {
-        return true;
+    crate::psl::is_public_suffix(d)
+}
+
+/// The "site" of a URL for SameSite purposes: scheme plus registrable domain
+/// (eTLD+1). Returns `"null"` for URLs without a host.
+pub fn site_of(url: &Url) -> String {
+    let scheme = url.scheme();
+    match url.host_str() {
+        Some(host) if !host.is_empty() => {
+            format!("{scheme}://{}", crate::psl::registrable_domain(host))
+        }
+        _ => format!("{scheme}://"),
     }
-    const SHARED: &[&str] = &[
-        "co.uk",
-        "org.uk",
-        "ac.uk",
-        "gov.uk",
-        "me.uk",
-        "com.au",
-        "net.au",
-        "org.au",
-        "co.jp",
-        "ne.jp",
-        "or.jp",
-        "com.br",
-        "com.cn",
-        "net.cn",
-        "org.cn",
-        "com.mx",
-        "co.in",
-        "co.nz",
-        "co.za",
-        "com.tr",
-        "com.sg",
-        "com.hk",
-        "com.tw",
-        "github.io",
-        "gitlab.io",
-        "appspot.com",
-        "herokuapp.com",
-        "blogspot.com",
-        "pages.dev",
-        "workers.dev",
-        "vercel.app",
-        "netlify.app",
-        "cloudfront.net",
-    ];
-    SHARED.iter().any(|s| *s == d)
 }
 
 fn has_ctl(s: &str) -> bool {
@@ -205,6 +195,7 @@ pub fn parse_set_cookie(url: &Url, header: &str, now: u64) -> Option<Cookie> {
         path: default_path(request_path(url)),
         secure: false,
         http_only: false,
+        samesite: SameSite::Lax,
         expires: None,
     };
     for attr in parts {
@@ -267,6 +258,16 @@ pub fn parse_set_cookie(url: &Url, header: &str, now: u64) -> Option<Cookie> {
             }
             "secure" => cookie.secure = true,
             "httponly" => cookie.http_only = true,
+            "samesite" => {
+                if let Some(v) = val {
+                    cookie.samesite = match v.trim().to_ascii_lowercase().as_str() {
+                        "strict" => SameSite::Strict,
+                        "none" => SameSite::None,
+                        // "lax" and any unrecognised value fall back to Lax.
+                        _ => SameSite::Lax,
+                    };
+                }
+            }
             _ => {}
         }
     }
@@ -274,6 +275,24 @@ pub fn parse_set_cookie(url: &Url, header: &str, now: u64) -> Option<Cookie> {
     // on-path attacker on plain HTTP could plant a cookie that is then sent
     // over HTTPS.
     if cookie.secure && !matches!(url.scheme(), "https" | "wss") {
+        return None;
+    }
+    // SameSite=None must also be Secure, otherwise browsers reject it (a
+    // non-Secure None cookie would be sent on cross-site requests and could be
+    // injected over plain HTTP).
+    if cookie.samesite == SameSite::None && !cookie.secure {
+        return None;
+    }
+    // Cookie name prefixes (draft cookie-prefixes):
+    //   __Secure-  requires Secure
+    //   __Host-    requires Secure, no Domain attribute, and Path=/
+    let lower_name = cookie.name.to_ascii_lowercase();
+    if lower_name.starts_with("__secure-") && !cookie.secure {
+        return None;
+    }
+    if lower_name.starts_with("__host-")
+        && (!cookie.secure || !cookie.host_only || cookie.path != "/")
+    {
         return None;
     }
     Some(cookie)
@@ -337,14 +356,40 @@ impl CookieJar {
     }
 
     /// Cookie header value for a request to `url`. `include_http_only` is true
-    /// for HTTP requests and false for `document.cookie`.
+    /// for HTTP requests and false for `document.cookie`. No SameSite filtering
+    /// is applied (callers that know the initiating document should use
+    /// [`CookieJar::header_for_request`]).
     pub fn header_for(&self, url: &Url, include_http_only: bool) -> String {
+        self.header_for_request(url, include_http_only, None, false)
+    }
+
+    /// Cookie header value for a network request.
+    ///
+    /// `initiator_site` is the [`site_of`] value of the document that triggers
+    /// the request (`None` when unknown, e.g. a shell-initiated load, which is
+    /// treated as same-site). `top_level` is true for main-document
+    /// navigations. SameSite rules:
+    /// * `Strict` cookies are only sent same-site;
+    /// * `Lax` cookies are sent same-site or on top-level cross-site GET
+    ///   navigations (the default when no SameSite attribute is present);
+    /// * `None` cookies are sent cross-site over secure connections only.
+    pub fn header_for_request(
+        &self,
+        url: &Url,
+        include_http_only: bool,
+        initiator_site: Option<&str>,
+        top_level: bool,
+    ) -> String {
         let host = match host_of(url) {
             Some(h) => h,
             None => return String::new(),
         };
         let req_path = request_path(url);
         let is_secure = matches!(url.scheme(), "https" | "wss");
+        let cross_site = match initiator_site {
+            Some(site) if !site.is_empty() => site != site_of(url),
+            _ => false,
+        };
         let now = now_unix();
         let mut out = Vec::new();
         for c in &self.cookies {
@@ -356,6 +401,13 @@ impl CookieJar {
             }
             if c.secure && !is_secure {
                 continue;
+            }
+            match c.samesite {
+                SameSite::Strict if cross_site => continue,
+                SameSite::Lax if cross_site && !top_level => continue,
+                // SameSite=None is only stored with Secure and is already
+                // restricted to secure requests above.
+                _ => {}
             }
             if !domain_matches(c, &host) || !path_matches(&c.path, req_path) {
                 continue;
@@ -529,10 +581,105 @@ mod tests {
             path: "/".to_string(),
             secure: false,
             http_only: false,
+            samesite: SameSite::Lax,
             expires: None,
         });
         assert!(jar.is_empty());
         assert_eq!(jar.header_for(&u("http://a.com/"), true), "");
+    }
+
+    #[test]
+    fn samesite_rules_and_default_lax() {
+        let now = 1_700_000_000;
+        let origin = "https://app.example.com/";
+        let c_default = parse_set_cookie(&u(origin), "d=1; Domain=example.com", now).unwrap();
+        assert_eq!(c_default.samesite, SameSite::Lax);
+        let c_strict =
+            parse_set_cookie(&u(origin), "s=1; Domain=example.com; SameSite=Strict", now).unwrap();
+        assert_eq!(c_strict.samesite, SameSite::Strict);
+        let c_none = parse_set_cookie(
+            &u(origin),
+            "n=1; Domain=example.com; SameSite=None; Secure",
+            now,
+        )
+        .unwrap();
+        assert_eq!(c_none.samesite, SameSite::None);
+        // SameSite=None without Secure is rejected.
+        assert!(parse_set_cookie(&u(origin), "n=1; SameSite=None", now).is_none());
+        // Unrecognised SameSite values fall back to Lax.
+        let weird = parse_set_cookie(&u(origin), "w=1; SameSite=Whatever", now).unwrap();
+        assert_eq!(weird.samesite, SameSite::Lax);
+
+        let mut jar = CookieJar::new();
+        jar.store_cookie(c_default);
+        jar.store_cookie(c_strict);
+        jar.store_cookie(c_none);
+
+        let target = u("https://example.com/page");
+        let same_site = site_of(&u("https://app.example.com/other"));
+        let sibling_site = site_of(&u("https://sub.example.com/other"));
+        let cross_site = site_of(&u("https://evil.com/"));
+        assert_eq!(same_site, "https://example.com");
+        assert_eq!(sibling_site, "https://example.com");
+        assert_eq!(cross_site, "https://evil.com");
+        assert_eq!(
+            site_of(&u("https://www.example.co.uk/")),
+            "https://example.co.uk"
+        );
+
+        // Same-site subresource: all cookies sent.
+        assert_eq!(
+            jar.header_for_request(&target, true, Some(&same_site), false),
+            "d=1; s=1; n=1"
+        );
+        // A sibling subdomain is still same-site under the PSL.
+        assert_eq!(
+            jar.header_for_request(&target, true, Some(&sibling_site), false),
+            "d=1; s=1; n=1"
+        );
+        // Cross-site subresource: only SameSite=None.
+        assert_eq!(
+            jar.header_for_request(&target, true, Some(&cross_site), false),
+            "n=1"
+        );
+        // Cross-site top-level navigation: Lax + None (Strict withheld).
+        assert_eq!(
+            jar.header_for_request(&target, true, Some(&cross_site), true),
+            "d=1; n=1"
+        );
+        // Different scheme is cross-site under schemeful same-site.
+        assert_eq!(
+            jar.header_for_request(&target, true, Some("http://example.com"), false),
+            "n=1"
+        );
+    }
+
+    #[test]
+    fn cookie_name_prefixes_are_enforced() {
+        let now = 1_700_000_000;
+        assert!(parse_set_cookie(&u("https://example.com/"), "__Secure-a=1", now).is_none());
+        assert!(
+            parse_set_cookie(&u("https://example.com/"), "__Secure-a=1; Secure", now).is_some()
+        );
+        assert!(parse_set_cookie(
+            &u("https://example.com/"),
+            "__Host-a=1; Secure; Path=/",
+            now
+        )
+        .is_some());
+        assert!(parse_set_cookie(
+            &u("https://example.com/"),
+            "__Host-a=1; Secure; Domain=example.com; Path=/",
+            now
+        )
+        .is_none());
+        assert!(parse_set_cookie(
+            &u("https://example.com/"),
+            "__Host-a=1; Secure; Path=/sub",
+            now
+        )
+        .is_none());
+        assert!(parse_set_cookie(&u("https://example.com/"), "__Host-a=1; Path=/", now).is_none());
     }
 
     #[test]
