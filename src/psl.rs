@@ -179,7 +179,7 @@ mod tests {
         );
         // Unicode inputs are converted to the same A-label form.
         assert_eq!(normalize_host("公司.cn"), "xn--55qx5d.cn");
-        assert_eq!(registrable_domain("www.公司.cn"), "xn--55qx5d.cn");
+        assert_eq!(registrable_domain("www.公司.cn"), "www.xn--55qx5d.cn");
         assert_eq!(normalize_host("EXAMPLE.COM."), "example.com");
     }
 }
