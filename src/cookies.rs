@@ -518,8 +518,8 @@ mod tests {
     #[test]
     fn rejects_control_characters_in_cookie_names_and_values() {
         let now = 1_700_000_000;
-        assert!(parse_set_cookie(&u("http://a.com/"), "x=1\r\nSet-Cookie: y=2", now).is_none());
-        assert!(parse_set_cookie(&u("http://a.com/"), "x\r\n=1", now).is_none());
+        assert!(parse_set_cookie(&u("http://a.com/"), "x=a\r\nSet-Cookie: y=2", now).is_none());
+        assert!(parse_set_cookie(&u("http://a.com/"), "x\r\ny=1", now).is_none());
         let mut jar = CookieJar::new();
         jar.store_cookie(Cookie {
             name: "ok".to_string(),

@@ -439,8 +439,25 @@ pub(crate) fn start_document(
                     (label, text)
                 } else {
                     let resolved: Result<Url, String> = match doc.url.as_ref() {
-                        Some(base) => crate::net::resolve(base, src_trimmed)
-                            .ok_or_else(|| "invalid or unsupported URL".to_string()),
+                        Some(base) => match crate::net::resolve(base, src_trimmed) {
+                            Some(u) => Ok(u),
+                            None => {
+                                // Give file: scripts on web pages their specific
+                                // "blocked" error even though `resolve` already
+                                // refuses to hand back a file: URL there.
+                                match base.join(src_trimmed) {
+                                    Ok(u)
+                                        if u.scheme() == "file"
+                                            && !crate::net::file_scheme_allowed(
+                                                doc.url.as_ref(),
+                                            ) =>
+                                    {
+                                        Err("file: URLs are blocked for web pages".to_string())
+                                    }
+                                    _ => Err("invalid or unsupported URL".to_string()),
+                                }
+                            }
+                        },
                         None => match Url::parse(src_trimmed) {
                             Ok(u) if matches!(u.scheme(), "http" | "https" | "file") => Ok(u),
                             Ok(u) => Err(format!("unsupported scheme: {}", u.scheme())),
