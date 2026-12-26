@@ -37,13 +37,12 @@ fn psl() -> &'static Psl {
             if rule.is_empty() {
                 continue;
             }
-            let ascii = rule.to_ascii_lowercase();
-            if let Some(rest) = ascii.strip_prefix('!') {
-                exceptions.insert(rest.to_string());
-            } else if let Some(rest) = ascii.strip_prefix("*.") {
-                wildcard.insert(rest.to_string());
+            if let Some(rest) = rule.strip_prefix('!') {
+                exceptions.insert(normalize_host(rest));
+            } else if let Some(rest) = rule.strip_prefix("*.") {
+                wildcard.insert(normalize_host(rest));
             } else {
-                exact.insert(ascii);
+                exact.insert(normalize_host(rule));
             }
         }
         Psl {
@@ -54,8 +53,20 @@ fn psl() -> &'static Psl {
     })
 }
 
+/// Normalize a host/domain to lower-case ASCII (A-label) form: trailing dot
+/// and surrounding whitespace removed, Unicode labels converted through IDNA
+/// (UTS #46) to punycode. URL hosts from the `url` crate are already A-labels,
+/// while PSL rules and `Domain=` attributes may arrive in Unicode.
+pub fn normalize_host(host: &str) -> String {
+    let host = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    if host.is_ascii() || host.is_empty() {
+        return host;
+    }
+    idna::domain_to_ascii(&host).unwrap_or(host)
+}
+
 fn norm_host(host: &str) -> String {
-    host.trim().trim_end_matches('.').to_ascii_lowercase()
+    normalize_host(host)
 }
 
 /// Length, in labels, of the public suffix of `host` (the prevailing PSL
@@ -153,5 +164,22 @@ mod tests {
         assert_eq!(registrable_domain("a.b.internal"), "b.internal");
         // Case and trailing dot are normalized.
         assert_eq!(registrable_domain("WWW.Example.COM."), "example.com");
+        // Unicode PSL rules are matched against punycode URL hosts (IDNA):
+        // 中国 = xn--fiqs8s, 公司.cn = xn--55qx5d.cn, рф = xn--p1ai.
+        assert!(is_public_suffix("xn--fiqs8s"));
+        assert!(is_public_suffix("xn--55qx5d.cn"));
+        assert!(is_public_suffix("xn--p1ai"));
+        assert_eq!(
+            registrable_domain("shop.xn--55qx5d.cn"),
+            "shop.xn--55qx5d.cn"
+        );
+        assert_eq!(
+            registrable_domain("www.shop.xn--55qx5d.cn"),
+            "shop.xn--55qx5d.cn"
+        );
+        // Unicode inputs are converted to the same A-label form.
+        assert_eq!(normalize_host("公司.cn"), "xn--55qx5d.cn");
+        assert_eq!(registrable_domain("www.公司.cn"), "xn--55qx5d.cn");
+        assert_eq!(normalize_host("EXAMPLE.COM."), "example.com");
     }
 }

@@ -21,6 +21,7 @@ markup5ever_rcdom = "0.40.1"
 rquickjs = "0.15.0"
 ureq = "2.12"
 url = "2.5"
+idna = "1.1"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
 png = "0.17"
 fontdue = "0.9"

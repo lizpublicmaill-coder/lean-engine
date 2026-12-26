@@ -362,6 +362,7 @@ version = "0.1.0"
 dependencies = [
  "fontdue",
  "html5ever",
+ "idna",
  "image",
  "markup5ever",
  "markup5ever_rcdom",

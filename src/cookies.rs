@@ -213,7 +213,7 @@ pub fn parse_set_cookie(url: &Url, header: &str, now: u64) -> Option<Cookie> {
         match key.as_str() {
             "domain" => {
                 if let Some(d) = val {
-                    let d = d.trim_start_matches('.').to_ascii_lowercase();
+                    let d = crate::psl::normalize_host(d.trim_start_matches('.'));
                     if d.is_empty() {
                         continue;
                     }
@@ -553,6 +553,18 @@ mod tests {
         // IP hosts ignore the Domain attribute (cookie stays host-only).
         let ip = parse_set_cookie(&u("http://127.0.0.1/"), "x=1; Domain=0.0.1", now).unwrap();
         assert!(ip.host_only);
+        // Unicode Domain attributes are IDNA-normalized before comparing with
+        // the punycode URL host and the PSL.
+        let uni = parse_set_cookie(
+            &u("http://www.bücher.example/"),
+            "u=1; Domain=bücher.example",
+            now,
+        )
+        .unwrap();
+        assert_eq!(uni.domain, "xn--bcher-kva.example");
+        assert!(
+            parse_set_cookie(&u("http://www.xn--55qx5d.cn/"), "x=1; Domain=公司.cn", now).is_none()
+        );
     }
 
     #[test]
