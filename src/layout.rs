@@ -399,6 +399,34 @@ fn layout_block_contents(
                     }
                     y_cursor += cs.margin_top.max(prev_mb);
 
+                    let child_tag = dom::tag_of(&child).unwrap_or_default();
+                    let child_link = child_link_for(&child, link.as_deref(), ctx);
+                    // A block-level replaced form control must paint its control
+                    // box rather than fall through to the generic block layout
+                    // (which treats it as an empty container and draws nothing).
+                    if matches!(
+                        child_tag.as_str(),
+                        "input" | "button" | "select" | "textarea"
+                    ) && cs.replaced.is_some()
+                    {
+                        let h = layout_block_control(
+                            &child,
+                            child_tag.as_str(),
+                            &cs,
+                            content_x,
+                            y_cursor,
+                            content_w,
+                            child_link.as_deref(),
+                            ctx,
+                            items,
+                            links,
+                            hits,
+                        );
+                        y_cursor += h;
+                        prev_mb = cs.margin_bottom;
+                        continue;
+                    }
+
                     let (child_x, child_w) = block_extent(&cs, content_x, content_w);
 
                     let marker = if cs.list_item {
@@ -408,7 +436,6 @@ fn layout_block_contents(
                         None
                     };
 
-                    let child_link = child_link_for(&child, link.as_deref(), ctx);
                     let h = layout_block(
                         &child, &cs, child_x, y_cursor, child_w, marker, child_link, ctx, items,
                         links, hits,
@@ -642,22 +669,17 @@ fn control_display_text(node: &Handle, tag: &str) -> String {
     }
 }
 
-/// Emit one form control as an inline-block: background box, its displayed
-/// text laid out inside the box, and (for text controls) a 1px caret after
-/// the text. Keeps text, box and caret at the same inline position, unlike
-/// the old separate top-level items that pushed the text after the box.
-fn push_control(
+/// Display items for one form-control box of size `w` x `h`: background box,
+/// its displayed text clipped to the box, and (for text controls) a 1px caret
+/// after the text. Coordinates are relative to the box's top-left.
+fn control_box_items(
     node: &Handle,
     tag: &str,
     style: &Style,
-    link: Option<&str>,
-    out: &mut Vec<InlineItem>,
+    w: f32,
+    h: f32,
     ctx: &mut Ctx,
-) {
-    let (w, h) = match style.replaced {
-        Some(v) => v,
-        None => return,
-    };
+) -> Vec<DisplayItem> {
     let text = control_display_text(node, tag);
     let ts = text_style(style);
     let mut items: Vec<DisplayItem> = Vec::new();
@@ -705,6 +727,26 @@ fn push_control(
             }
         }
     }
+    items
+}
+
+/// Emit one form control as an inline-block: background box, its displayed
+/// text laid out inside the box, and (for text controls) a 1px caret after
+/// the text. Keeps text, box and caret at the same inline position, unlike
+/// the old separate top-level items that pushed the text after the box.
+fn push_control(
+    node: &Handle,
+    tag: &str,
+    style: &Style,
+    link: Option<&str>,
+    out: &mut Vec<InlineItem>,
+    ctx: &mut Ctx,
+) {
+    let (w, h) = match style.replaced {
+        Some(v) => v,
+        None => return,
+    };
+    let items = control_box_items(node, tag, style, w, h, ctx);
     out.push(InlineItem::Block {
         w,
         h,
@@ -714,6 +756,88 @@ fn push_control(
         link: link.map(|s| s.to_string()),
         node: node.clone(),
     });
+}
+
+/// Border-box size of a block-level replaced form control. Auto width/height
+/// use the control's intrinsic replaced size; explicit CSS width/height and
+/// min/max limits follow the same content-box math as block boxes.
+fn block_control_size(style: &Style, avail_w: f32) -> Option<(f32, f32)> {
+    let (rw, rh) = style.replaced?;
+    let bp_h = style.border_left + style.border_right + style.padding_left + style.padding_right;
+    let bp_v = style.border_top + style.border_bottom + style.padding_top + style.padding_bottom;
+    let avail = (avail_w - style.margin_left - style.margin_right).max(0.0);
+    let mut w = match style.width {
+        Some(cw) => (cw + bp_h).max(0.0),
+        None => rw,
+    };
+    if let Some(max) = style.max_width {
+        w = w.min((max + bp_h).max(0.0));
+    }
+    if let Some(min) = style.min_width {
+        w = w.max(min + bp_h);
+    }
+    if style.width.is_none() {
+        w = w.min(avail);
+    }
+    let mut h = match style.height {
+        Some(ch) => (ch + bp_v).max(0.0),
+        None => rh,
+    };
+    if let Some(min) = style.min_height {
+        h = h.max(min + bp_v);
+    }
+    if let Some(max) = style.max_height {
+        h = h.min((max + bp_v).max(0.0));
+    }
+    Some((w.max(0.0), h.max(0.0)))
+}
+
+/// Lay out one block-level form control at (`content_x + margin-left`, `y`)
+/// in its parent's content box. Paints the same control box as the inline
+/// path, records its hit box/link, and returns its border-box height.
+#[allow(clippy::too_many_arguments)]
+fn layout_block_control(
+    node: &Handle,
+    tag: &str,
+    style: &Style,
+    content_x: f32,
+    y: f32,
+    content_w: f32,
+    link: Option<&str>,
+    ctx: &mut Ctx,
+    items: &mut Vec<DisplayItem>,
+    links: &mut Vec<LinkRect>,
+    hits: &mut Vec<HitBox>,
+) -> f32 {
+    let (w, h) = match block_control_size(style, content_w) {
+        Some(size) => size,
+        None => return 0.0,
+    };
+    if w <= 0.0 || h <= 0.0 {
+        return 0.0;
+    }
+    let x = content_x + style.margin_left;
+    let local = control_box_items(node, tag, style, w, h, ctx);
+    for it in local {
+        items.push(shift_item(&it, x, y));
+    }
+    hits.push(HitBox {
+        node: node.clone(),
+        x,
+        y,
+        w,
+        h,
+    });
+    if let Some(url) = link {
+        links.push(LinkRect {
+            x,
+            y,
+            w,
+            h,
+            url: url.to_string(),
+        });
+    }
+    h
 }
 
 fn collect_inline(

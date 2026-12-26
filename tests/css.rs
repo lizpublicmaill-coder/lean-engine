@@ -1505,6 +1505,62 @@ fn render_margin_left_and_auto_margins() {
 }
 
 #[test]
+fn render_block_form_controls_pixels() {
+    let css = "input, button, select, textarea { display: block; margin: 0; color: #000000; } \
+               input { background-color: #ff0000; } \
+               button { background-color: #00ff00; } \
+               select { background-color: #0000ff; } \
+               textarea { background-color: #ffff00; }";
+    let body = "<input value=\"BLOCK INPUT\">\
+                <button>BUTTON</button>\
+                <select><option>SELECTED</option><option>OTHER</option></select>\
+                <textarea>TEXTAREA</textarea>";
+    let r = render_html(&page(css, body), 400, 200);
+    let yellow: [u8; 4] = [255, 255, 0, 255];
+
+    // display:block replaced controls keep their intrinsic width/height and
+    // stack vertically instead of falling through to empty block containers.
+    let boxes: [(&str, u32, u32, u32, u32, [u8; 4]); 4] = [
+        ("input", 0, 0, 170, 24, RED),
+        ("button", 0, 24, 84, 26, GREEN),
+        ("select", 0, 50, 120, 24, BLUE),
+        ("textarea", 0, 74, 180, 60, yellow),
+    ];
+    for (name, x, y, w, h, bg) in boxes {
+        assert_eq!(
+            pixel(&r, x + 1, y + 1),
+            bg,
+            "{name}: top-left of the control background"
+        );
+        assert_eq!(
+            pixel(&r, x + w - 1, y + h - 1),
+            bg,
+            "{name}: bottom-right of the control background"
+        );
+        let mut has_ink = false;
+        for yy in y..y + h {
+            for xx in x..x + w {
+                if pixel(&r, xx, yy) != bg {
+                    has_ink = true;
+                }
+            }
+        }
+        assert!(has_ink, "{name}: control text/caret must be painted inside its box");
+    }
+
+    assert_eq!(pixel(&r, 170, 5), WHITE, "right of the auto-width input");
+    assert_eq!(pixel(&r, 84, 30), WHITE, "right of the auto-width button");
+    assert_eq!(pixel(&r, 120, 55), WHITE, "right of the auto-width select");
+    assert_eq!(pixel(&r, 180, 100), WHITE, "right of the auto-width textarea");
+    assert_eq!(pixel(&r, 10, 134), WHITE, "below the stacked block controls");
+    assert!(
+        r.document_height >= 134.0,
+        "document height {} should cover all four controls",
+        r.document_height
+    );
+}
+
+#[test]
 fn render_inline_block_boxes_sit_side_by_side() {
     let html = page(
         "span.box { display: inline-block; width: 80px; height: 30px; background-color: #ff0000; }",
