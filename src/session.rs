@@ -829,20 +829,38 @@ impl ViewInner {
         }
     }
 
+    /// True when a script-initiated navigation from the current page may go to
+    /// `u`. A web page may not navigate to `file:` URLs (that would let page
+    /// script read local files); only a `file:` page (or a blank/fresh view)
+    /// may follow local links.
+    fn script_nav_allowed(&self, u: &Url) -> bool {
+        if u.scheme() != "file" {
+            return true;
+        }
+        match Url::parse(&self.url) {
+            Ok(cur) => matches!(cur.scheme(), "file") || self.url == "about:blank",
+            Err(_) => self.url.is_empty() || self.url == "about:blank",
+        }
+    }
+
     fn resolve_nav_url(&self, raw: &str) -> Option<Url> {
         let t = raw.trim();
         if t.is_empty() {
             return None;
         }
         if let Ok(u) = Url::parse(t) {
-            return if is_web_or_file(&u) { Some(u) } else { None };
+            return if is_web_or_file(&u) && self.script_nav_allowed(&u) {
+                Some(u)
+            } else {
+                None
+            };
         }
         let base = Url::parse(&self.url).ok()?;
         if !is_web_or_file(&base) {
             return None;
         }
         let u = base.join(t).ok()?;
-        if is_web_or_file(&u) {
+        if is_web_or_file(&u) && self.script_nav_allowed(&u) {
             Some(u)
         } else {
             None
@@ -1019,6 +1037,7 @@ impl ViewInner {
         self.apply_history_load(&display_url, mode);
 
         let local = self.local_map_for(doc_url.as_ref());
+        let (vp_w, vp_h) = self.viewport();
         let hooks = RuntimeHooks {
             local: Some(local),
             session: Some(self.session_storage.clone()),
@@ -1026,6 +1045,8 @@ impl ViewInner {
             http_cache: Some(self.http_cache.clone()),
             history_length: self.history.len().max(1) as i32,
             fetch_max_bytes: self.config.script_size_max,
+            viewport_w: vp_w as f32,
+            viewport_h: vp_h as f32,
         };
         let options = JsOptions {
             memory_limit: self.config.js_heap_max,
@@ -1629,6 +1650,11 @@ impl View {
         let old = inner.bounds;
         let changed = nw != old.2 || nh != old.3;
         inner.bounds = (x, y, nw, nh);
+        if changed {
+            if let Some(js) = &inner.js {
+                let _ = js.call_runtime("setViewport", &format!("{nw}, {nh}"));
+            }
+        }
         if changed && inner.doc.is_some() && !inner.discarded {
             inner.repaint();
         }

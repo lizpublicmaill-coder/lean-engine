@@ -135,15 +135,31 @@ pub fn resolve(base: &Url, href: &str) -> Option<Url> {
     if href.is_empty() || href.starts_with('#') {
         return None;
     }
-    let lower = href.to_ascii_lowercase();
+    // Browsers ignore ASCII tabs/newlines inside URLs, so `java\tscript:` is
+    // still a `javascript:` URL. Strip control characters before deciding
+    // whether the scheme is fetchable.
+    let cleaned: String = href
+        .chars()
+        .filter(|c| !((*c as u32) < 0x20 || *c == '\x7f'))
+        .collect();
+    let lower = cleaned.to_ascii_lowercase();
     if lower.starts_with("javascript:")
+        || lower.starts_with("vbscript:")
         || lower.starts_with("mailto:")
         || lower.starts_with("tel:")
         || lower.starts_with("data:")
+        || lower.starts_with("blob:")
+        || lower.starts_with("about:")
     {
         return None;
     }
-    base.join(href).ok()
+    let joined = base.join(&cleaned).ok()?;
+    match joined.scheme() {
+        "http" | "https" => Some(joined),
+        // A file: link/resource may only be resolved from a file: document.
+        "file" if base.scheme() == "file" => Some(joined),
+        _ => None,
+    }
 }
 
 /// Load bytes from an `http`, `https` or `file` URL.
@@ -177,5 +193,36 @@ pub fn load_resource(
             }
             load(url, max_bytes)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn u(s: &str) -> Url {
+        Url::parse(s).unwrap()
+    }
+
+    #[test]
+    fn resolve_blocks_script_and_file_schemes_from_web_pages() {
+        let web = u("http://example.com/dir/page.html");
+        assert!(resolve(&web, "javascript:alert(1)").is_none());
+        assert!(resolve(&web, "java\tscript:alert(1)").is_none());
+        assert!(resolve(&web, " \u{0001}javascript:alert(1)").is_none());
+        assert!(resolve(&web, "file:///etc/passwd").is_none());
+        assert!(resolve(&web, "data:text/html,<script>1</script>").is_none());
+        // Normal web links still resolve.
+        assert_eq!(
+            resolve(&web, "../a?b=1#c").unwrap().as_str(),
+            "http://example.com/a?b=1#c"
+        );
+        // A file: page may still link to other local files.
+        let local = u("file:///C:/site/index.html");
+        assert_eq!(
+            resolve(&local, "other.html").unwrap().as_str(),
+            "file:///C:/site/other.html"
+        );
+        assert!(resolve(&local, "javascript:alert(1)").is_none());
     }
 }

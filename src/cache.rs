@@ -72,9 +72,9 @@ fn freshness(lower_headers: &[String], now: u64) -> Option<u64> {
             if has_directive(rest, "no-store") || has_directive(rest, "no-cache") {
                 return None;
             }
-            if let Some(age) =
-                directive_u64(rest, "s-maxage").or_else(|| directive_u64(rest, "max-age"))
-            {
+            // `s-maxage` only applies to shared caches; this is a private
+            // per-session cache, so only `max-age` is honoured.
+            if let Some(age) = directive_u64(rest, "max-age") {
                 return Some(age);
             }
         }
@@ -157,6 +157,12 @@ impl HttpCache {
         set_cookie: bool,
     ) {
         if sent_cookie || set_cookie {
+            return;
+        }
+        // Only complete 200 responses are cached. Caching a redirect, 204,
+        // 206 or 5xx response under the request URL would poison later loads
+        // of that URL with the wrong body/status.
+        if result.status != 200 {
             return;
         }
         let now = now_unix();
@@ -386,6 +392,40 @@ mod tests {
             false,
         );
         assert!(c.is_empty());
+    }
+
+    #[test]
+    fn non_200_and_s_maxage_are_not_cached() {
+        let mut c = HttpCache::new(1024, 4096);
+        let url = Url::parse("http://127.0.0.1:8080/x").unwrap();
+        let mut r = result("err");
+        r.status = 500;
+        c.store(
+            &url,
+            &r,
+            &["cache-control: max-age=60".to_string()],
+            false,
+            false,
+        );
+        assert!(c.is_empty(), "a 500 response must not be cached");
+        let mut r2 = result("partial");
+        r2.status = 206;
+        c.store(
+            &url,
+            &r2,
+            &["cache-control: max-age=60".to_string()],
+            false,
+            false,
+        );
+        assert!(c.is_empty(), "a 206 response must not be cached");
+        c.store(
+            &url,
+            &result("shared"),
+            &["cache-control: s-maxage=60".to_string()],
+            false,
+            false,
+        );
+        assert!(c.is_empty(), "s-maxage is for shared caches only");
     }
 
     #[test]

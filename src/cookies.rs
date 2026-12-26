@@ -126,6 +126,56 @@ fn path_matches(cookie_path: &str, req_path: &str) -> bool {
     cookie_path.ends_with('/') || req_path.as_bytes().get(cookie_path.len()) == Some(&b'/')
 }
 
+/// Approximate public-suffix check for the `Domain` attribute. A server may
+/// not set a cookie for a bare TLD ("com") or for a well-known shared hosting
+/// suffix it does not own, which would let one site plant cookies for every
+/// other site under that suffix. (A full Public Suffix List is future work.)
+fn is_public_suffix(d: &str) -> bool {
+    if !d.contains('.') {
+        return true;
+    }
+    const SHARED: &[&str] = &[
+        "co.uk",
+        "org.uk",
+        "ac.uk",
+        "gov.uk",
+        "me.uk",
+        "com.au",
+        "net.au",
+        "org.au",
+        "co.jp",
+        "ne.jp",
+        "or.jp",
+        "com.br",
+        "com.cn",
+        "net.cn",
+        "org.cn",
+        "com.mx",
+        "co.in",
+        "co.nz",
+        "co.za",
+        "com.tr",
+        "com.sg",
+        "com.hk",
+        "com.tw",
+        "github.io",
+        "gitlab.io",
+        "appspot.com",
+        "herokuapp.com",
+        "blogspot.com",
+        "pages.dev",
+        "workers.dev",
+        "vercel.app",
+        "netlify.app",
+        "cloudfront.net",
+    ];
+    SHARED.iter().any(|s| *s == d)
+}
+
+fn has_ctl(s: &str) -> bool {
+    s.chars().any(|c| (c as u32) < 0x20 || c == '\x7f')
+}
+
 fn domain_matches(cookie: &Cookie, host: &str) -> bool {
     if cookie.host_only {
         host == cookie.domain
@@ -144,7 +194,7 @@ pub fn parse_set_cookie(url: &Url, header: &str, now: u64) -> Option<Cookie> {
     let eq = first.find('=')?;
     let name = first[..eq].trim();
     let value = first[eq + 1..].trim();
-    if name.is_empty() {
+    if name.is_empty() || has_ctl(name) || has_ctl(value) {
         return None;
     }
     let mut cookie = Cookie {
@@ -176,8 +226,12 @@ pub fn parse_set_cookie(url: &Url, header: &str, now: u64) -> Option<Cookie> {
                     if d.is_empty() {
                         continue;
                     }
+                    // IP-address hosts: ignore the Domain attribute entirely.
+                    if host.parse::<std::net::IpAddr>().is_ok() {
+                        continue;
+                    }
                     let allowed = host == d || host.ends_with(&format!(".{d}"));
-                    if !allowed {
+                    if !allowed || is_public_suffix(&d) {
                         return None;
                     }
                     cookie.domain = d;
@@ -216,6 +270,12 @@ pub fn parse_set_cookie(url: &Url, header: &str, now: u64) -> Option<Cookie> {
             _ => {}
         }
     }
+    // A Secure cookie may only be created by a secure origin; otherwise an
+    // on-path attacker on plain HTTP could plant a cookie that is then sent
+    // over HTTPS.
+    if cookie.secure && !matches!(url.scheme(), "https" | "wss") {
+        return None;
+    }
     Some(cookie)
 }
 
@@ -242,6 +302,11 @@ impl CookieJar {
     /// Store a parsed cookie, deleting any cookie it replaces and dropping
     /// already-expired cookies.
     pub fn store_cookie(&mut self, c: Cookie) {
+        // Defense in depth for cookies built without `parse_set_cookie`:
+        // never let a control character reach a Cookie request header.
+        if c.name.is_empty() || has_ctl(&c.name) || has_ctl(&c.value) {
+            return;
+        }
         let now = now_unix();
         self.remove_expired(now);
         self.remove_matching(&c);
@@ -415,6 +480,59 @@ mod tests {
         assert_eq!(jar.header_for(&u("http://b.example.com/"), true), "x=1");
         assert_eq!(jar.header_for(&u("http://example.com/"), true), "x=1");
         assert_eq!(jar.header_for(&u("http://notexample.com/"), true), "");
+    }
+
+    #[test]
+    fn rejects_public_suffix_and_ip_domain_attributes() {
+        let now = 1_700_000_000;
+        // A site under .com must not be able to set a cookie for all of .com.
+        assert!(parse_set_cookie(&u("http://evil.com/"), "x=1; Domain=com", now).is_none());
+        assert!(parse_set_cookie(&u("http://evil.co.uk/"), "x=1; Domain=co.uk", now).is_none());
+        assert!(
+            parse_set_cookie(&u("http://evil.github.io/"), "x=1; Domain=github.io", now).is_none()
+        );
+        // But the registrable host itself is still allowed.
+        let ok = parse_set_cookie(
+            &u("http://www.example.com/"),
+            "x=1; Domain=example.com",
+            now,
+        );
+        assert_eq!(ok.unwrap().domain, "example.com");
+        // IP hosts ignore the Domain attribute (cookie stays host-only).
+        let ip = parse_set_cookie(&u("http://127.0.0.1/"), "x=1; Domain=0.0.1", now).unwrap();
+        assert!(ip.host_only);
+    }
+
+    #[test]
+    fn secure_cookies_require_a_secure_origin() {
+        let now = 1_700_000_000;
+        assert!(parse_set_cookie(&u("http://example.com/"), "s=1; Secure", now).is_none());
+        let c = parse_set_cookie(&u("https://example.com/"), "s=1; Secure", now).unwrap();
+        assert!(c.secure);
+        let mut jar = CookieJar::new();
+        jar.store_cookie(c);
+        assert_eq!(jar.header_for(&u("http://example.com/"), true), "");
+        assert_eq!(jar.header_for(&u("https://example.com/"), true), "s=1");
+    }
+
+    #[test]
+    fn rejects_control_characters_in_cookie_names_and_values() {
+        let now = 1_700_000_000;
+        assert!(parse_set_cookie(&u("http://a.com/"), "x=1\r\nSet-Cookie: y=2", now).is_none());
+        assert!(parse_set_cookie(&u("http://a.com/"), "x\r\n=1", now).is_none());
+        let mut jar = CookieJar::new();
+        jar.store_cookie(Cookie {
+            name: "ok".to_string(),
+            value: "bad\r\nvalue".to_string(),
+            domain: "a.com".to_string(),
+            host_only: true,
+            path: "/".to_string(),
+            secure: false,
+            http_only: false,
+            expires: None,
+        });
+        assert!(jar.is_empty());
+        assert_eq!(jar.header_for(&u("http://a.com/"), true), "");
     }
 
     #[test]

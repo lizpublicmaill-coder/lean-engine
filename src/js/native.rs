@@ -38,7 +38,6 @@ pub enum NavRequest {
 
 /// Session hooks a live view installs into a runtime. The one-shot
 /// `run_document` uses the default (own storage, no cookies / cache).
-#[derive(Default)]
 pub struct RuntimeHooks {
     /// Shared per-origin localStorage (session-wide).
     pub local: Option<Rc<RefCell<BTreeMap<String, String>>>>,
@@ -50,6 +49,24 @@ pub struct RuntimeHooks {
     pub history_length: i32,
     /// Byte cap for `fetch()` responses (0 keeps the 2 MB default).
     pub fetch_max_bytes: usize,
+    /// Live viewport size in CSS pixels exposed to scripts (`innerWidth` etc.).
+    pub viewport_w: f32,
+    pub viewport_h: f32,
+}
+
+impl Default for RuntimeHooks {
+    fn default() -> RuntimeHooks {
+        RuntimeHooks {
+            local: None,
+            session: None,
+            cookie_jar: None,
+            http_cache: None,
+            history_length: 0,
+            fetch_max_bytes: 0,
+            viewport_w: 1280.0,
+            viewport_h: 800.0,
+        }
+    }
 }
 
 /// State shared by every native closure of one document's QuickJS runtime.
@@ -91,6 +108,9 @@ pub struct JsState {
     pub http_cache: Option<Rc<RefCell<HttpCache>>>,
     /// Byte cap for `fetch()` responses (session config `script_size_max`).
     pub fetch_max_bytes: usize,
+    /// Viewport size in CSS pixels exposed as `innerWidth` / `innerHeight`.
+    pub viewport_w: f32,
+    pub viewport_h: f32,
     /// Bumped by every mutating native so the host can detect DOM changes.
     pub mutation_count: u64,
     /// Node ids of controls the user typed into (via trusted input); the host
@@ -135,6 +155,8 @@ impl JsState {
             cookie_jar: None,
             http_cache: None,
             fetch_max_bytes: FETCH_MAX_BYTES,
+            viewport_w: 1280.0,
+            viewport_h: 800.0,
             mutation_count: 0,
             dirty_flags: HashSet::new(),
         };
@@ -158,6 +180,12 @@ impl JsState {
         }
         if hooks.fetch_max_bytes > 0 {
             self.fetch_max_bytes = hooks.fetch_max_bytes;
+        }
+        if hooks.viewport_w > 0.0 {
+            self.viewport_w = hooks.viewport_w;
+        }
+        if hooks.viewport_h > 0.0 {
+            self.viewport_h = hooks.viewport_h;
         }
     }
 
@@ -525,6 +553,11 @@ pub fn install<'js>(ctx: &Ctx<'js>, state: &Rc<RefCell<JsState>>) -> rquickjs::R
     lean.set("baseURL", base_url_string)?;
     lean.set("historyLength", state.borrow().history_length)?;
     lean.set("userAgent", crate::net::USER_AGENT)?;
+    {
+        let st = state.borrow();
+        lean.set("viewportWidth", st.viewport_w)?;
+        lean.set("viewportHeight", st.viewport_h)?;
+    }
     for (key, value) in location_strings(doc_url.as_ref()) {
         lean.set(key, value)?;
     }

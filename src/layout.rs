@@ -569,6 +569,153 @@ fn collect_image(
     });
 }
 
+fn collect_descendant_text(node: &Handle, out: &mut String) {
+    for child in node.children.borrow().iter() {
+        if let NodeData::Text { contents } = &child.data {
+            let t = contents.borrow();
+            let t = t.split_whitespace().collect::<Vec<_>>().join(" ");
+            if !t.is_empty() {
+                if !out.is_empty() {
+                    out.push(' ');
+                }
+                out.push_str(&t);
+            }
+        } else if dom::tag_of(child).is_some() {
+            collect_descendant_text(child, out);
+        }
+    }
+}
+
+/// First `<option>` of a `<select>` (or the first one marked `selected`).
+fn first_option(node: &Handle, want_selected: bool) -> Option<Handle> {
+    for child in node.children.borrow().iter() {
+        if dom::tag_of(child).as_deref() == Some("option") {
+            if !want_selected || dom::attr(child, "selected").is_some() {
+                return Some(child.clone());
+            }
+        }
+        if let Some(found) = first_option(child, want_selected) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+/// The text a form control displays, without mutating its DOM state.
+fn control_display_text(node: &Handle, tag: &str) -> String {
+    match tag {
+        "button" | "textarea" => {
+            let mut text = String::new();
+            collect_descendant_text(node, &mut text);
+            text
+        }
+        "select" => {
+            let option = first_option(node, true).or_else(|| first_option(node, false));
+            match option {
+                Some(opt) => {
+                    let mut text = String::new();
+                    collect_descendant_text(&opt, &mut text);
+                    text
+                }
+                None => String::new(),
+            }
+        }
+        _ => {
+            let kind = dom::attr(node, "type")
+                .unwrap_or_default()
+                .trim()
+                .to_ascii_lowercase();
+            match kind.as_str() {
+                "checkbox" | "radio" | "hidden" | "image" | "file" | "range" => String::new(),
+                "submit" => dom::attr(node, "value")
+                    .filter(|v| !v.is_empty())
+                    .unwrap_or_else(|| "Submit".to_string()),
+                "reset" => dom::attr(node, "value")
+                    .filter(|v| !v.is_empty())
+                    .unwrap_or_else(|| "Reset".to_string()),
+                "button" => dom::attr(node, "value")
+                    .filter(|v| !v.is_empty())
+                    .unwrap_or_else(|| "Button".to_string()),
+                _ => dom::attr(node, "value").unwrap_or_default(),
+            }
+        }
+    }
+}
+
+/// Emit one form control as an inline-block: background box, its displayed
+/// text laid out inside the box, and (for text controls) a 1px caret after
+/// the text. Keeps text, box and caret at the same inline position, unlike
+/// the old separate top-level items that pushed the text after the box.
+fn push_control(
+    node: &Handle,
+    tag: &str,
+    style: &Style,
+    link: Option<&str>,
+    out: &mut Vec<InlineItem>,
+    ctx: &mut Ctx,
+) {
+    let (w, h) = match style.replaced {
+        Some(v) => v,
+        None => return,
+    };
+    let text = control_display_text(node, tag);
+    let ts = text_style(style);
+    let mut items: Vec<DisplayItem> = Vec::new();
+    let bg = style.background.unwrap_or(Color::rgb(232, 234, 237));
+    items.push(DisplayItem::Rect {
+        x: 0.0,
+        y: 0.0,
+        w,
+        h,
+        color: bg,
+    });
+    if !text.is_empty() {
+        let pad = 4.0f32;
+        let max_w = (w - pad * 2.0).max(0.0);
+        let mut visible = String::new();
+        let mut vis_w = 0.0f32;
+        for ch in text.chars() {
+            let cw = ctx.fonts.measure(ts.font, ts.size, ch);
+            if vis_w + cw > max_w && !visible.is_empty() {
+                break;
+            }
+            visible.push(ch);
+            vis_w += cw;
+        }
+        if !visible.is_empty() {
+            let line_h = ctx.fonts.line_height(ts.font, ts.size);
+            let baseline = ((h - line_h) / 2.0).max(0.0) + ctx.fonts.ascent(ts.font, ts.size);
+            items.push(DisplayItem::Glyphs {
+                x: pad,
+                baseline,
+                text: visible,
+                style: ts.clone(),
+                width: vis_w,
+            });
+            if tag != "button" && tag != "select" {
+                let caret_h = (ts.size * 1.2).min((h - 4.0).max(1.0)).max(1.0);
+                let caret_x = (pad + vis_w + 1.0).min((w - 2.0).max(1.0)).max(1.0);
+                items.push(DisplayItem::Rect {
+                    x: caret_x,
+                    y: ((h - caret_h) / 2.0).max(0.0),
+                    w: 1.0,
+                    h: caret_h,
+                    color: Color::rgb(0, 0, 0),
+                });
+            }
+        }
+    }
+    out.push(InlineItem::Block {
+        w,
+        h,
+        items,
+        links: Vec::new(),
+        hits: Vec::new(),
+        link: link.map(|s| s.to_string()),
+        node: node.clone(),
+    });
+}
+
 fn collect_inline(
     node: &Handle,
     style: &Style,
@@ -588,78 +735,7 @@ fn collect_inline(
             return;
         }
         "input" | "button" | "select" | "textarea" => {
-            // Determine the displayed text for this form control.
-            let displayed_text = match dom::tag_of(node).map(String::from_utf8_lossy) {
-                Some(tag) => {
-                    let tag = tag.trim().to_lowercase();
-                    // For <button> elements, the label is child text content.
-                    if tag == "button" {
-                        // Collect child text nodes; take the first non-empty one.
-                        if let Some(text) = node.children.borrow()
-                            .iter()
-                            .find_map(|child| {
-                                if let crate::dom::NodeData::Text { contents } = &child.data {
-                                    let t = contents.borrow().trim().to_string();
-                                    if !t.is_empty() { Some(t) } else { None }
-                                } else { None }
-                            }) {
-                            text.to_string()
-                        } else {
-                            String::new()
-                        }
-                    } else {
-                        // For <input>, <textarea>, <select>: use the value attribute.
-                        dom::attr(node, "value")
-                            .unwrap_or_else(|| dom::attr(node, "defaultValue"))
-                            .unwrap_or_default()
-                    }
-                }
-                None => String::new(),
-            };
-
-            // Draw the background box so it sits underneath text and the caret.
-            if let Some((w, h)) = style.replaced {
-                out.push(InlineItem::Box {
-                    w,
-                    h,
-                    bg: Color::rgb(232, 234, 237),
-                    link: link.map(|s| s.to_string()),
-                    node: node.clone(),
-                });
-
-                // Render the element's displayed text inside the box.
-                if !displayed_text.is_empty() {
-                    let text_style = text_style(style);
-                    let text_item = InlineItem::Text {
-                        text: displayed_text.clone(),
-                        style: text_style,
-                        link: link.map(|s| s.to_string()),
-                        node: node.clone(),
-                        pre: style.pre,
-                        nowrap: style.nowrap,
-                    };
-                    out.push(text_item);
-                }
-
-                // Draw a caret (vertical bar) on top of the text and background.
-                // Only draw caret when the element has displayed text, positioned at
-                // the middle-right of the box.
-                let caret_w = 1.5;
-                let caret_x = if displayed_text.is_empty() {
-                    w / 2.0 - caret_w / 2.0
-                } else {
-                    w - caret_w - 2.0
-                };
-                let caret_y = 0.0;
-                let caret_h = h;
-                out.push(InlineItem::Box {
-                    w: caret_w,
-                    h: caret_h,
-                    bg: Color::rgb(0, 0, 0),
-                    link: link.map(|s| s.to_string()),
-                    node: node.clone(),
-                });
-            }
+            push_control(node, tag.as_str(), style, link, out, ctx);
             return;
         }
         _ => {}
@@ -769,14 +845,8 @@ fn collect_inline_box(
     let child_tag = dom::tag_of(child).unwrap_or_default();
     if child_tag == "img" {
         collect_image(child, link, out, avail_w, ctx);
-    } else if let Some((w, h)) = cs.replaced {
-        out.push(InlineItem::Box {
-            w,
-            h,
-            bg: cs.background.unwrap_or(Color::rgb(232, 234, 237)),
-            link: link.map(|s| s.to_string()),
-            node: child.clone(),
-        });
+    } else if cs.replaced.is_some() {
+        push_control(child, child_tag.as_str(), cs, link, out, ctx);
     } else {
         collect_inline_block(child, cs, link, out, avail_w, ctx);
     }
